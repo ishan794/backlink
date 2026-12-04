@@ -163,4 +163,10 @@ export function migrateBacklinkSchema(db: Database) {
   const cols = (db.exec("PRAGMA table_info(backlink_sites)")[0]?.values || []).map((r) => String(r[1]));
   const add: Array<[string, string]> = [["register_config_json", "TEXT"], ["auto_register_confirmed_by", "VARCHAR(128)"], ["auto_register_confirmed_at", "DATETIME"]];
   for (const [col, def] of add) if (!cols.includes(col)) db.run(`ALTER TABLE backlink_sites ADD COLUMN ${col} ${def}`);
+
+  // Remove rows left behind by site deletions before cascades were explicit.
+  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions"]) {
+    db.run(`DELETE FROM ${table} WHERE site_id NOT IN (SELECT id FROM backlink_sites)`);
+  }
+  db.run("DELETE FROM backlink_credentials WHERE site_id IS NOT NULL AND site_id NOT IN (SELECT id FROM backlink_sites)");
 }

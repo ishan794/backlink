@@ -436,3 +436,25 @@ test('mcp: protocol handshake, tool list, argument validation and engine errors'
   assert.equal(byId[5].result.isError, true);
   assert.match(byId[5].result.content[0].text, /unreachable/);
 });
+
+test('registry: deleting a site removes its credential, content, publications and links', () => {
+  ok(run(`
+    const monitor=require('./dist/services/backlinks/monitor.js');
+    const s=await reg.BacklinkRegistry.create({name:'Gone',url:'https://gone.lk/'},'t');
+    const keep=await reg.BacklinkRegistry.create({name:'Kept',url:'https://kept.lk/'},'t');
+    await cred.BacklinkCredentials.setForSite(s.id,{secret:{username:'a@b.lk',password:'p'}},'t');
+    for (const id of [s.id, keep.id]) {
+      const c=await content.BacklinkContent.generate(id,{kind:'company_profile'},'t');
+      await content.BacklinkContent.approve(c.id,'t');
+      await worker.BacklinkWorker.queue(c.id,'test','t');
+      await db.execute("INSERT INTO backlink_links (site_id, page_url, status) VALUES (?, ?, 'LIVE')",[id,'https://'+id+'.example/listing']);
+    }
+    await reg.BacklinkRegistry.remove(s.id,'t');
+    for (const t of reg.SITE_TABLES) {
+      const left=await db.queryOne('SELECT COUNT(*) AS n FROM '+t+' WHERE site_id = ?',[s.id]);
+      assert.equal(left.n,0,t);
+    }
+    const sum=await summary.backlinkSummary();
+    assert.equal(sum.content.generated,1); assert.equal(sum.links.live,1);
+  `));
+});

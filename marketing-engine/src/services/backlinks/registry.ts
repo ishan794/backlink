@@ -33,6 +33,8 @@ export interface SiteInput {
 
 const TEXT_FIELDS = ["name", "category", "priority", "relevance", "cost", "requirements", "notes", "accepts_lk", "account_status", "backlink_availability", "link_rel_evidence"] as const;
 const ACCOUNT_STATUSES = ["none", "registered", "pending_verification", "registration_unclear", "active", "suspended", "closed"];
+/** Tables holding rows for one site, children before parents. */
+export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials"] as const;
 const LINK_RELS = ["unknown", "dofollow", "nofollow", "none"];
 
 export class BacklinkRegistry {
@@ -143,6 +145,9 @@ export class BacklinkRegistry {
 
   static async remove(id: number, actor: string) {
     const site = await this.get(id);
+    // SQLite foreign keys are not enforced here, so dependent rows are removed
+    // explicitly (children first) instead of relying on ON DELETE CASCADE.
+    for (const table of SITE_TABLES) await execute(`DELETE FROM ${table} WHERE site_id = ?`, [id]);
     await execute("DELETE FROM backlink_sites WHERE id = ?", [id]);
     await logActivity("backlink_site", id, "SITE_DELETED", actor, { domain: site.domain });
   }
