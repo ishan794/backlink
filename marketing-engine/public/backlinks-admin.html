@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>TenderHub Backlinks — Admin</title>
+<link rel="stylesheet" href="/backlinks-admin.css">
+<script src="/backlinks-admin.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>TenderHub Backlinks <span class="muted">admin</span></h1>
+  <div id="status" class="status"></div>
+  <button id="lock" class="ghost" hidden>Lock</button>
+</header>
+
+<main>
+  <section id="unlock" class="card narrow">
+    <h2>Unlock</h2>
+    <p class="muted">Enter the engine key (Kubernetes secret <code>backlink-engine-secrets</code> → <code>MARKETING_API_KEY</code>). It is kept only in this browser tab.</p>
+    <form id="unlock-form">
+      <label>Engine key <input id="key" type="password" autocomplete="off" required></label>
+      <button type="submit">Unlock</button>
+      <p id="unlock-error" class="error"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <div class="grid2">
+      <section class="card">
+        <h2>Account identity</h2>
+        <p class="muted">The email and password used to sign in to and register on sites that opt in to the shared identity. Stored encrypted; never shown again. Each site is still tested separately.</p>
+        <form id="identity-form" autocomplete="off">
+          <label>Email <input name="username" type="email" required autocomplete="off"></label>
+          <label>Password <input name="password" type="password" required autocomplete="new-password"></label>
+          <fieldset><legend>Profile details for sign-up forms (only what you enter is used)</legend>
+            <label>Contact name <input name="full_name"></label>
+            <label>Phone <input name="phone"></label>
+            <label>Company <input name="company" placeholder="TenderHub.lk"></label>
+            <label>Address <input name="address"></label>
+            <label>City <input name="city"></label>
+          </fieldset>
+          <button type="submit">Save identity</button>
+        </form>
+        <p id="identity-state" class="muted"></p>
+      </section>
+
+      <section class="card">
+        <h2>Gmail for verification emails</h2>
+        <p class="muted">After a sign-up, the engine reads the site's confirmation email and opens its link. Use the same address as the account identity. Needs a 16-letter <strong>Google App Password</strong> (Google Account → Security → 2-Step Verification → App passwords), not the Gmail password. Only links on the site's own domain are opened.</p>
+        <form id="mailbox-form" autocomplete="off">
+          <label>Gmail address <input name="email" type="email" required autocomplete="off"></label>
+          <label>App password <input name="app_password" type="password" required autocomplete="new-password" placeholder="xxxx xxxx xxxx xxxx"></label>
+          <button type="submit">Connect Gmail</button>
+        </form>
+        <table class="compact"><thead><tr><th>Mailbox</th><th>Status</th><th>Checked</th><th></th></tr></thead><tbody id="mailboxes"></tbody></table>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Websites</h2>
+      <div class="toolbar">
+        <input id="filter" placeholder="Filter by name, domain or category">
+        <label class="inline"><input id="needs-person" type="checkbox"> Needs a person</label>
+        <label class="inline"><input id="with-cred" type="checkbox"> Has credential</label>
+        <span id="count" class="muted"></span>
+        <button id="add-site-btn" class="ghost">Add website</button>
+        <button id="refresh" class="ghost">Refresh</button>
+      </div>
+      <form id="add-site-form" class="inline-form" hidden autocomplete="off">
+        <input name="name" placeholder="Name" required>
+        <input name="url" placeholder="https://site" required>
+        <input name="login_url" placeholder="Login URL (optional)">
+        <input name="registration_url" placeholder="Sign-up URL (optional)">
+        <input name="category" placeholder="Category">
+        <button type="submit">Add</button>
+      </form>
+      <div class="table-wrap">
+        <table><thead><tr><th>Website</th><th>Security</th><th>Login</th><th>Account</th><th>Credential</th><th>Actions</th></tr></thead><tbody id="sites"></tbody></table>
+      </div>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Results</h2>
+        <ol id="results" class="log"></ol>
+      </section>
+      <section class="card">
+        <h2>Activity</h2>
+        <ol id="activity" class="log"></ol>
+      </section>
+    </div>
+  </div>
+</main>
+
+<dialog id="cred-dialog">
+  <form id="cred-form" method="dialog" autocomplete="off">
+    <h3 id="cred-title">Credential</h3>
+    <label class="inline"><input name="use_shared" type="checkbox"> Use the account identity for this site</label>
+    <div id="own-cred">
+      <label>Email or username <input name="username" autocomplete="off"></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="cred-clear" value="clear" class="danger" type="button">Remove</button><button value="save">Save</button></menu>
+  </form>
+</dialog>
+
+<dialog id="reg-dialog">
+  <form id="reg-form" method="dialog" autocomplete="off">
+    <h3 id="reg-title">Registration</h3>
+    <label>Login URL <input name="login_url" placeholder="https://"></label>
+    <label>Sign-up URL <input name="registration_url" placeholder="https://"></label>
+    <label class="inline"><input name="enabled" type="checkbox"> Allow automatic registration on this site</label>
+    <label class="inline"><input name="terms" type="checkbox"> I checked this site's terms: they allow us to create our business account this way (recorded with my name).</label>
+    <p class="muted">CAPTCHA, Cloudflare and 2FA always stop for a person. In test mode the form is filled but not submitted.</p>
+    <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button value="save">Save</button></menu>
+  </form>
+</dialog>
+</body>
+</html>

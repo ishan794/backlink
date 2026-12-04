@@ -45,6 +45,18 @@ app.use("/storage/posters", (req, res, next) => {
 }, express.static(CONFIG.POSTERS_DIR));
 app.use("/storage/raw_images", express.static(CONFIG.RAW_IMAGES_DIR));
 
+// Backlinks admin panel: its own strict CSP (scripts and styles from this
+// origin only, no framing). Reach it through an SSH tunnel; the page needs
+// the engine key for every API call.
+const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+app.use(["/backlinks-admin", "/backlinks-admin.html", "/backlinks-admin.js", "/backlinks-admin.css"], (_req, res, next) => {
+  res.setHeader("Content-Security-Policy", ADMIN_CSP);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Frame-Options", "DENY");
+  next();
+});
+app.get("/backlinks-admin", (_req, res) => res.sendFile(path.resolve(process.cwd(), "public", "backlinks-admin.html")));
+
 // Serve Admin Dashboard frontend
 app.use(express.static(path.resolve(process.cwd(), "public")));
 

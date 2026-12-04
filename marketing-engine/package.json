@@ -25,6 +25,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
+    "imapflow": "^1.7.8",
     "morgan": "^1.10.0",
     "opentype.js": "^2.0.0",
     "playwright-core": "^1.65.2",

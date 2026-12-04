@@ -9,6 +9,7 @@ import { BacklinkContent } from "../services/backlinks/content.js";
 import { BacklinkWorker, finalVerification } from "../services/backlinks/worker.js";
 import { BacklinkMonitor } from "../services/backlinks/monitor.js";
 import { BacklinkAccounts, BacklinkRegistration } from "../services/backlinks/register.js";
+import { BacklinkMailbox, maskLink } from "../services/backlinks/mailbox.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
 
 const who = (req: Request) => `staff#${String(req.header("x-marketing-actor") || "unknown").replace(/[^0-9a-zA-Z_@.-]/g, "").slice(0, 60)}`;
@@ -82,6 +83,19 @@ export class BacklinksController {
   static register(req: Request, res: Response) { return run(res, () => BacklinkRegistration.register(id(req), who(req))); }
   static ensureAccount(req: Request, res: Response) { return run(res, () => BacklinkAccounts.ensure(id(req), who(req))); }
   static runAccounts(req: Request, res: Response) { return run(res, () => BacklinkAccounts.runDue(Number(req.body?.limit) || 3, who(req))); }
+  // Gmail mailbox for verification emails (app password is write-only)
+  static mailboxes(_req: Request, res: Response) { return run(res, () => BacklinkMailbox.list()); }
+  static setMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.set(req.body || {}, who(req))); }
+  static testMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.test(String(req.body?.email || ""), who(req))); }
+  static removeMailbox(req: Request, res: Response) { return run(res, async () => { await BacklinkMailbox.remove(String(req.body?.email || ""), who(req)); return { removed: true }; }); }
+  static findVerificationEmail(req: Request, res: Response) {
+    return run(res, async () => {
+      const siteId = id(req);
+      const f = await BacklinkMailbox.findVerification(siteId, await BacklinkMailbox.registeredSince(siteId));
+      return f.found ? { found: true, subject: f.subject, from: f.from, received: f.received, folder: f.folder, link: maskLink(f.url) } : f;
+    });
+  }
+  static completeEmailVerification(req: Request, res: Response) { return run(res, () => BacklinkMailbox.completeVerification(id(req), who(req))); }
   static checkSession(req: Request, res: Response) { return run(res, () => BacklinkBrowser.checkSession(id(req))); }
   static humanSession(req: Request, res: Response) {
     // Starts a visible window on the engine host and returns immediately.

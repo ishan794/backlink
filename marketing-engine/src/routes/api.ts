@@ -48,6 +48,12 @@ router.put("/backlinks/sites/:id/auto-register", BacklinksController.autoRegiste
 router.post("/backlinks/sites/:id/register", BacklinksController.register);
 router.post("/backlinks/sites/:id/ensure-account", BacklinksController.ensureAccount);
 router.post("/backlinks/accounts/run", BacklinksController.runAccounts);
+router.get("/backlinks/mailboxes", BacklinksController.mailboxes);
+router.put("/backlinks/mailboxes", BacklinksController.setMailbox);
+router.post("/backlinks/mailboxes/test", BacklinksController.testMailbox);
+router.post("/backlinks/mailboxes/remove", BacklinksController.removeMailbox);
+router.post("/backlinks/sites/:id/verification-email", BacklinksController.findVerificationEmail);
+router.post("/backlinks/sites/:id/verify-email", BacklinksController.completeEmailVerification);
 router.post("/backlinks/sites/:id/human-session", BacklinksController.humanSession);
 router.post("/backlinks/sites/:id/generate", BacklinksController.generate);
 router.post("/backlinks/sites/:id/links", BacklinksController.trackLink);

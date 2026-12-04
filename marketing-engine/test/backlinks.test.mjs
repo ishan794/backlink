@@ -429,7 +429,7 @@ test('mcp: protocol handshake, tool list, argument validation and engine errors'
   const byId = Object.fromEntries(lines.map((l) => JSON.parse(l)).map((m) => [m.id, m]));
   assert.equal(byId[1].result.serverInfo.name, 'tenderhub-backlinks');
   const names = byId[2].result.tools.map((t) => t.name);
-  for (const n of ['backlinks_add_site', 'backlinks_auto_sign_in', 'backlinks_generate_content', 'backlinks_list_links']) assert.ok(names.includes(n), n);
+  for (const n of ['backlinks_add_site', 'backlinks_auto_sign_in', 'backlinks_generate_content', 'backlinks_list_links', 'backlinks_accounts_overview', 'backlinks_complete_email_verification', 'backlinks_mailbox_status']) assert.ok(names.includes(n), n);
   for (const banned of ['credential', 'approve', 'password', 'delete', 'publish_live', 'auto_register']) assert.ok(!names.some((n) => n.includes(banned)), `no ${banned} tool`);
   assert.match(byId[3].error.message, /url is required/);
   assert.match(byId[4].error.message, /url is not valid/);
@@ -457,4 +457,55 @@ test('registry: deleting a site removes its credential, content, publications an
     const sum=await summary.backlinkSummary();
     assert.equal(sum.content.generated,1); assert.equal(sum.links.live,1);
   `));
+});
+
+test('mailbox: only verification links on the site\'s own domain are picked, tokens are masked', async () => {
+  const { extractVerificationLinks, maskLink } = await import('../dist/services/backlinks/mailbox.js');
+  const html = `<p>Welcome!</p>
+    <a href="https://evil.example/verify?token=1">Verify your email</a>
+    <a href="https://www.site.lk/unsubscribe?u=1">Unsubscribe</a>
+    <a href="https://www.site.lk/account/verify?token=abcdefghijklmnopqrstuvwxyz&amp;id=7">Confirm your account</a>
+    <a href="https://site.lk/privacy">Privacy</a>
+    Or paste https://mail.site.lk/activate/XYZ123456789012345678 in your browser.`;
+  const links = extractVerificationLinks(html, ['site.lk']);
+  assert.equal(links[0].url, 'https://www.site.lk/account/verify?token=abcdefghijklmnopqrstuvwxyz&id=7');
+  assert.ok(links.some((l) => l.url.startsWith('https://mail.site.lk/activate/')));
+  assert.ok(!links.some((l) => /evil|unsubscribe|privacy/.test(l.url)));
+  assert.deepEqual(extractVerificationLinks('<a href="https://other.lk/verify?t=1">verify</a>', ['site.lk']), []);
+  assert.equal(maskLink(links[0].url), 'www.site.lk/account/verify?…');
+});
+
+test('mailbox: only a Google App Password is accepted, and it is sealed', () => {
+  ok(run(`
+    const mb=require('./dist/services/backlinks/mailbox.js');
+    await assert.rejects(()=>mb.BacklinkMailbox.set({email:'team@tenderhub.lk',app_password:'Normal-Pass-123'},'t'),/App Password/);
+    await assert.rejects(()=>mb.BacklinkMailbox.set({email:'not-an-email',app_password:'abcdabcdabcdabcd'},'t'),/Gmail/);
+    await db.execute("INSERT INTO backlink_mailboxes (email, host, port, secret_cipher) VALUES (?, 'imap.gmail.com', 993, ?)",['team@tenderhub.lk',common.sealSecret('abcdabcdabcdabcd')]);
+    const row=await db.queryOne('SELECT secret_cipher FROM backlink_mailboxes');
+    assert.ok(row.secret_cipher.startsWith('v1:')); assert.ok(!row.secret_cipher.includes('abcdabcd'));
+    const listed=JSON.stringify(await mb.BacklinkMailbox.list());
+    assert.ok(!listed.includes('abcdabcd') && !listed.includes('secret_cipher'));
+    const s=await reg.BacklinkRegistry.create({name:'M',url:'https://m.lk/'},'t');
+    await cred.BacklinkCredentials.setForSite(s.id,{secret:{username:'TEAM@tenderhub.lk',password:'p'}},'t');
+    assert.equal((await mb.BacklinkMailbox.forSite(s.id)).email,'team@tenderhub.lk');
+  `));
+});
+
+test('admin panel: served with a strict CSP, API still needs the key', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenderhub-admin-'));
+  const port = 4400 + Math.floor(Math.random() * 500);
+  const child = spawn(process.execPath, ['dist/index.js'], { cwd: process.cwd(), env: { ...process.env, PORT: String(port), DATABASE_PATH: path.join(dir, 'e.db'), MARKETING_API_KEY: KEY, BACKLINK_CREDENTIAL_KEY: KEY, AI_PROVIDER: 'fallback', NODE_ENV: 'test' } });
+  try {
+    let page;
+    for (let i = 0; i < 60 && !page; i++) { await new Promise((r) => setTimeout(r, 250)); page = await fetch(`http://127.0.0.1:${port}/backlinks-admin`).catch(() => null); }
+    assert.equal(page.status, 200);
+    const csp = page.headers.get('content-security-policy');
+    assert.match(csp, /script-src 'self'/); assert.match(csp, /frame-ancestors 'none'/); assert.ok(!/unsafe-inline/.test(csp));
+    const html = await page.text();
+    assert.match(html, /Gmail for verification emails/); assert.ok(!/<script>(?!<)/.test(html), 'no inline script');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/backlinks-admin.js`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`)).status, 403);
+    const ok2 = await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`, { headers: { 'x-marketing-key': KEY } });
+    assert.equal(ok2.status, 200); assert.deepEqual((await ok2.json()).data, []);
+  } finally { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

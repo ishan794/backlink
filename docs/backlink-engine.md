@@ -123,6 +123,20 @@ These rules always apply:
 
 These placeholders are available: `email`, `username`, `password`, `company` (default TenderHub.lk), `website` (default https://tenderhub.lk), `full_name`, `first_name`, `last_name`, `phone`, `address`, `city` and `description`.
 
+## Admin panel: accounts and Gmail
+
+Open `/backlinks-admin` on the engine, for example `http://127.0.0.1:14001/backlinks-admin` through the SSH tunnel. Unlock it with the engine key (`MARKETING_API_KEY`). The key is kept only in that browser tab. The page sends a strict CSP and can't be framed.
+
+- **Account identity:** the email and password used to sign in to and register on any site that opts in to the shared identity, plus optional profile details for sign-up forms. They are sealed with `BACKLINK_CREDENTIAL_KEY` and never shown again.
+- **Gmail for verification emails:** a Gmail address and a 16-letter **Google App Password**. To get one, turn on 2-Step Verification, then go to Google Account → Security → App passwords. The normal Gmail password is refused. The engine reads mail over IMAP (imap.gmail.com:993):
+  - read-only, from INBOX and Spam;
+  - only mail that arrived after the registration;
+  - only links whose host is the site's own domain.
+  Link tokens are masked in every response.
+- **Per site:** set a credential (shared identity or the site's own), login and sign-up URLs, allow automatic registration (needs the terms checkbox), Probe, Auto sign-in, Check email and Verify email.
+
+Passwords are entered here only. They never go to Claude, the MCP server, logs or chat. In test mode, Verify email only reports that it found the link and doesn't open it.
+
 ## Backlinks MCP server (Claude)
 
 `marketing-engine/mcp/backlinks-mcp.mjs` is a separate stdio MCP server, `tenderhub-backlinks`, with no dependencies. Each tool calls the engine's `/api/v1/backlinks` API, so the engine's gates apply unchanged. Every call is logged as `staff#mcp-claude` (or `BACKLINK_MCP_ACTOR`).
@@ -133,6 +147,7 @@ These placeholders are available: `email`, `username`, `password`, `company` (de
 | `backlinks_add_site`, `backlinks_update_site` | Manual URLs and the login, registration and publish configs |
 | `backlinks_probe_site`, `backlinks_probe_unchecked`, `backlinks_check_egress` | Security and reachability checks |
 | `backlinks_auto_sign_in`, `backlinks_auto_sign_in_batch`, `backlinks_test_login`, `backlinks_open_human_sign_in` | Accounts |
+| `backlinks_accounts_overview`, `backlinks_mailbox_status`, `backlinks_mailbox_test`, `backlinks_find_verification_email`, `backlinks_complete_email_verification` | Account overview and Gmail verification (email text is treated as untrusted) |
 | `backlinks_ranked_tenders`, `backlinks_generate_content`, `backlinks_list_content`, `backlinks_verify_content` | Content |
 | `backlinks_queue_test_publish`, `backlinks_run_worker`, `backlinks_list_publications`, `backlinks_record_live_url` | Publishing (test queue only) |
 | `backlinks_track_link`, `backlinks_list_links`, `backlinks_run_monitor` | Monitoring |

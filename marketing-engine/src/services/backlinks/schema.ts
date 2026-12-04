@@ -164,6 +164,20 @@ export function migrateBacklinkSchema(db: Database) {
   const add: Array<[string, string]> = [["register_config_json", "TEXT"], ["auto_register_confirmed_by", "VARCHAR(128)"], ["auto_register_confirmed_at", "DATETIME"]];
   for (const [col, def] of add) if (!cols.includes(col)) db.run(`ALTER TABLE backlink_sites ADD COLUMN ${col} ${def}`);
 
+  // Gmail mailboxes that receive account verification emails (app password sealed).
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_mailboxes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    host VARCHAR(128) NOT NULL,
+    port INTEGER NOT NULL,
+    secret_cipher TEXT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'untested',
+    last_checked_at DATETIME,
+    last_error TEXT,
+    updated_by VARCHAR(128),
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+
   // Remove rows left behind by site deletions before cascades were explicit.
   for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions"]) {
     db.run(`DELETE FROM ${table} WHERE site_id NOT IN (SELECT id FROM backlink_sites)`);
