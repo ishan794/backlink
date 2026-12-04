@@ -3,9 +3,10 @@ import { execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
 import { BacklinkCredentials, type SiteSecret } from "./credentials.js";
 import { BacklinkNetwork } from "./network.js";
-import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
+import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, settleAfterSubmit,launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
 import { BacklinkError, isTestMode, logActivity, redact, sqlNow } from "./common.js";
 import { BacklinkMailbox } from "./mailbox.js";
+import { phoneIntl, phoneLocal } from "./publishers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,7 +28,7 @@ export interface RegisterConfig {
 
 export type RegisterOutcome = "dry_run" | "registered" | "pending_verification" | "needs_human" | "blocked" | "failed" | "unclear" | "error";
 
-const PLACEHOLDERS = ["email", "username", "password", "company", "website", "full_name", "first_name", "last_name", "phone", "address", "city", "description"] as const;
+const PLACEHOLDERS = ["email", "username", "password", "company", "website", "full_name", "first_name", "last_name", "phone", "phone_local", "phone_intl", "address", "city", "district", "description"] as const;
 const EMAIL_INPUT = 'input[type="email"], input[name*="email" i], input[id*="email" i]';
 const USER_INPUT = 'input[name*="user" i]:not([type="email"]):not([type="password"]), input[id*="user" i]:not([type="email"]):not([type="password"])';
 const SUBMIT = 'button[type="submit"], input[type="submit"], button:has-text("Sign up"), button:has-text("Register"), button:has-text("Create account")';
@@ -43,7 +44,7 @@ function profile(secret: SiteSecret): Record<string, string | undefined> {
     company: x.company || "TenderHub.lk",
     website: x.website || "https://tenderhub.lk",
     full_name: x.full_name, first_name: x.first_name || x.full_name?.split(" ")[0], last_name: x.last_name || x.full_name?.split(" ").slice(1).join(" ") || undefined,
-    phone: x.phone, address: x.address, city: x.city, description: x.description,
+    phone: x.phone, phone_local: phoneLocal(x.phone), phone_intl: phoneIntl(x.phone), address: x.address, city: x.city, district: x.district, description: x.description,
   };
 }
 
@@ -145,7 +146,7 @@ export class BacklinkRegistration {
               page.waitForLoadState("domcontentloaded", { timeout: NAV_TIMEOUT }).catch(() => undefined),
               submit.click(),
             ]);
-            await page.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => undefined);
+            await settleAfterSubmit(page, cfg.success_url_pattern);
             check = await pageChallenge(page);
             const body = await page.content().catch(() => "");
             const loginCfg: LoginConfig = { success_selector: cfg.success_selector, success_url_pattern: cfg.success_url_pattern };

@@ -19,6 +19,7 @@
   "author": "TenderHub Sri Lanka",
   "license": "ISC",
   "dependencies": {
+    "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@fontsource/roboto": "^5.3.0",
     "axios": "^1.7.9",
     "cors": "^2.8.5",

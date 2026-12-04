@@ -36,3 +36,9 @@ dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--c
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 12px 0 0; }
 code { font-size: 12px; }
+img.poster { display: block; width: 100%; max-width: 460px; border-radius: 8px; border: 1px solid var(--line); margin-top: 8px; }
+td .desc { display: block; font-size: 12px; color: var(--muted); max-width: 420px; }
+form.schedule { display: grid; gap: 4px; } form.schedule input[type=number] { max-width: 120px; }
+.days { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
+td a { color: var(--accent); word-break: break-all; }
+img.poster[hidden] { display: none; }

@@ -10,6 +10,13 @@ import { BacklinkWorker, finalVerification } from "../services/backlinks/worker.
 import { BacklinkMonitor } from "../services/backlinks/monitor.js";
 import { BacklinkAccounts, BacklinkRegistration } from "../services/backlinks/register.js";
 import { BacklinkMailbox, maskLink } from "../services/backlinks/mailbox.js";
+import { renderAdPoster, AD_POSTER_FORMATS, type AdPosterFormat } from "../services/backlinks/ad-poster.js";
+import { CONFIG } from "../config/env.js";
+import fs from "fs";
+import path from "path";
+import { BacklinkSchedule } from "../services/backlinks/schedule.js";
+import { inspectForm } from "../services/backlinks/form-inspect.js";
+import { queryOne } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
 
 const who = (req: Request) => `staff#${String(req.header("x-marketing-actor") || "unknown").replace(/[^0-9a-zA-Z_@.-]/g, "").slice(0, 60)}`;
@@ -110,6 +117,48 @@ export class BacklinksController {
 
   // Content
   static rankedTenders(req: Request, res: Response) { return run(res, () => BacklinkContent.rankedTenders(Number(req.query.limit) || 10)); }
+  // Ad posters (images; only files inside the posters folder are ever served)
+  static async posterPreview(req: Request, res: Response) {
+    try {
+      const format = String(req.query.format || "portrait") as AdPosterFormat;
+      if (!(format in AD_POSTER_FORMATS)) return res.status(400).json({ success: false, error: "format must be portrait, square or landscape." });
+      const img = await renderAdPoster({ format, variant: Number(req.query.variant) || 0 });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store"); res.end(img);
+    } catch (e) {
+      console.error("[Backlinks] Poster preview failed:", e instanceof Error ? e.message.split("\n")[0] : e);
+      res.status(500).json({ success: false, error: "Poster could not be rendered." });
+    }
+  }
+  static async contentPoster(req: Request, res: Response) {
+    try {
+      const row = await BacklinkContent.get(id(req));
+      const file = row.poster_path ? path.resolve(row.poster_path) : "";
+      const root = path.resolve(CONFIG.POSTERS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "This content has no poster." });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Poster could not be read." });
+    }
+  }
+  static inspectForm(req: Request, res: Response) { return run(res, () => inspectForm(id(req), typeof req.body?.url === "string" ? req.body.url : undefined, who(req))); }
+  /** Screenshot a test or live run took (only files inside the artifacts folder). */
+  static async publicationArtifact(req: Request, res: Response) {
+    try {
+      const row = await queryOne<any>("SELECT artifact_path FROM backlink_publications WHERE id = ?", [id(req)]);
+      const file = row?.artifact_path ? path.resolve(row.artifact_path) : "";
+      const root = path.resolve(CONFIG.BACKLINK_ARTIFACTS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "No screenshot for this publication." });
+      res.setHeader("content-type", "image/png"); res.setHeader("cache-control", "no-store"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Screenshot could not be read." });
+    }
+  }
+  // Weekly ad schedule
+  static schedule(_req: Request, res: Response) { return run(res, () => BacklinkSchedule.status()); }
+  static setSchedule(req: Request, res: Response) { return run(res, () => BacklinkSchedule.update(req.body || {}, who(req))); }
+  static runSchedule(req: Request, res: Response) { return run(res, async () => ({ ...(await BacklinkSchedule.tick(who(req), true)), status: await BacklinkSchedule.status() })); }
   static content(req: Request, res: Response) { return run(res, () => BacklinkContent.list({ siteId: Number(req.query.site_id) || undefined, status: typeof req.query.status === "string" ? req.query.status : undefined })); }
   static generate(req: Request, res: Response) {
     const b = req.body || {};
@@ -139,6 +188,7 @@ export class BacklinksController {
   }
   static cancel(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.cancel(id(req), who(req)); return { cancelled: true }; }); }
   static retry(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.retry(id(req), who(req)); return { requeued: true }; }); }
+  static notListed(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.markNotListed(id(req), String(req.body?.reason || ""), who(req)); return { not_listed: true }; }); }
 
   // Monitoring
   static links(_req: Request, res: Response) { return run(res, () => BacklinkMonitor.list()); }

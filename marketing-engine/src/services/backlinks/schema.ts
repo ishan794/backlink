@@ -178,8 +178,60 @@ export function migrateBacklinkSchema(db: Database) {
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
+  // Weekly ad schedule (one row) and every scheduled ad it made.
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_schedule (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    weekly_limit INTEGER NOT NULL DEFAULT 5,
+    per_site_weekly_limit INTEGER NOT NULL DEFAULT 1,
+    auto_approve INTEGER NOT NULL DEFAULT 0,
+    slot_days VARCHAR(40) NOT NULL DEFAULT 'mon,tue,wed,thu,fri',
+    slot_hour INTEGER NOT NULL DEFAULT 10,
+    last_run_at DATETIME,
+    last_result TEXT,
+    updated_by VARCHAR(128),
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run("INSERT OR IGNORE INTO backlink_schedule (id) VALUES (1)");
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_schedule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_key VARCHAR(10) NOT NULL,
+    site_id INTEGER NOT NULL,
+    content_id INTEGER,
+    publication_id INTEGER,
+    status VARCHAR(24) NOT NULL,
+    detail TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_backlink_schedule_runs_week ON backlink_schedule_runs (week_key, site_id)");
+
+  // Daily batch: N posters a day (default 3), one website each. Kept forever,
+  // so the rotation and the no-repeat poster rule survive redeploys.
+  const schedCols = (db.exec("PRAGMA table_info(backlink_schedule)")[0]?.values || []).map((r) => String(r[1]));
+  if (!schedCols.includes("daily_posters")) db.run("ALTER TABLE backlink_schedule ADD COLUMN daily_posters INTEGER NOT NULL DEFAULT 3");
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_daily_posters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day_key VARCHAR(10) NOT NULL,
+    slot INTEGER NOT NULL,
+    design_key VARCHAR(32),
+    image_hash VARCHAR(64),
+    poster_path TEXT,
+    site_id INTEGER,
+    content_id INTEGER,
+    run_id INTEGER,
+    status VARCHAR(24) NOT NULL DEFAULT 'generating',
+    detail TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (day_key, slot)
+  )`);
+  // One poster per website per day, and a design or image is never used twice.
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_backlink_daily_site ON backlink_daily_posters (day_key, site_id) WHERE site_id IS NOT NULL");
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_backlink_daily_design ON backlink_daily_posters (design_key) WHERE design_key IS NOT NULL");
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_backlink_daily_image ON backlink_daily_posters (image_hash) WHERE image_hash IS NOT NULL");
+
   // Remove rows left behind by site deletions before cascades were explicit.
-  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions"]) {
+  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_schedule_runs"]) {
     db.run(`DELETE FROM ${table} WHERE site_id NOT IN (SELECT id FROM backlink_sites)`);
   }
   db.run("DELETE FROM backlink_credentials WHERE site_id IS NOT NULL AND site_id NOT IN (SELECT id FROM backlink_sites)");

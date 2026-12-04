@@ -1,0 +1,7 @@
+{
+  "name": "tenderhub-backlinks",
+  "version": "1.1.2",
+  "description": "TenderHub backlink engine for Claude: weekly free ad schedule (link + description + TenderHub poster), site form mapping, test runs with screenshots, account sign-in and Gmail verification. Talks to the engine on the TenderHub VPS over SSH.",
+  "author": { "name": "TenderHub" },
+  "keywords": ["backlinks", "seo", "ads", "tenderhub"]
+}

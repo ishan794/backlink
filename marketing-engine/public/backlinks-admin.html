@@ -83,6 +83,53 @@
 
     <div class="grid2">
       <section class="card">
+        <h2>Ad poster</h2>
+        <p class="muted">tenderhub.lk look: blue gradient, Plus Jakarta Sans, white call-to-action pill. Each site gets a variant automatically when a post is made.</p>
+        <div class="toolbar">
+          <select id="poster-format"><option value="portrait">Portrait 1080×1350</option><option value="square">Square 1080×1080</option><option value="landscape">Landscape 1200×630</option></select>
+          <select id="poster-variant"><option value="0">Find your next tender</option><option value="1">Public &amp; private tenders</option><option value="2">Tender alerts</option></select>
+          <button id="poster-preview" class="ghost">Preview</button>
+        </div>
+        <img id="poster-img" class="poster" alt="Ad poster preview" hidden>
+      </section>
+      <section class="card">
+        <h2>Backlink posts</h2>
+        <p class="muted">Link, description and poster prepared per site. Use “Make post” on a website row. Approve, then queue a test run (fills the site's form, never submits in test mode).</p>
+        <div class="table-wrap"><table><thead><tr><th>Site</th><th>Post</th><th>Status</th><th></th></tr></thead><tbody id="posts"></tbody></table></div>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Daily posters (3 posters, 3 websites)</h2>
+        <p class="muted">Runs on the server 24/7 (Sri Lanka time). Each posting day it makes up to 3 unique TenderHub posters and gives each to a different eligible website: one poster, one website. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If fewer websites are eligible, the extra posters are made but nothing else is submitted.</p>
+        <form id="schedule-form" class="schedule">
+          <label class="inline"><input name="enabled" type="checkbox"> Schedule on</label>
+          <label>Posters per day <input name="daily_posters" type="number" min="1" max="3"></label>
+          <label>Ads per site per week <input name="per_site_weekly_limit" type="number" min="1" max="5"></label>
+          <label>Hour (0–22) <input name="slot_hour" type="number" min="0" max="22"></label>
+          <div class="days"><span class="muted">Days</span>
+            <label class="inline"><input type="checkbox" name="day" value="mon"> Mon</label><label class="inline"><input type="checkbox" name="day" value="tue"> Tue</label>
+            <label class="inline"><input type="checkbox" name="day" value="wed"> Wed</label><label class="inline"><input type="checkbox" name="day" value="thu"> Thu</label>
+            <label class="inline"><input type="checkbox" name="day" value="fri"> Fri</label><label class="inline"><input type="checkbox" name="day" value="sat"> Sat</label>
+            <label class="inline"><input type="checkbox" name="day" value="sun"> Sun</label>
+          </div>
+          <label class="inline"><input name="auto_approve" type="checkbox"> Auto-approve scheduled ads (recorded with my name; otherwise each ad waits in “Backlink posts”)</label>
+          <div class="toolbar"><button type="submit">Save schedule</button><button id="schedule-run" type="button" class="ghost">Make today's posters now</button></div>
+        </form>
+        <p id="schedule-state" class="muted"></p>
+        <table class="compact"><thead><tr><th>Today</th><th>Website</th><th>Status</th><th>Detail</th></tr></thead><tbody id="schedule-runs"></tbody></table>
+        <table class="compact"><thead><tr><th>Day</th><th>Posters</th><th>Websites</th><th>Awaiting approval</th><th>Submitted (site reviewing)</th><th>Live (verified)</th><th>Needs check</th><th>Failed</th><th>No website</th></tr></thead><tbody id="schedule-days"></tbody></table>
+      </section>
+      <section class="card">
+        <h2>Published posters</h2>
+        <p class="muted">Every publication with its poster and the live listing URL. Sites that review first show “submitted” until you record the live URL.</p>
+        <div class="table-wrap"><table><thead><tr><th>Site</th><th>Status</th><th>Live URL</th><th></th></tr></thead><tbody id="published"></tbody></table></div>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="card">
         <h2>Results</h2>
         <ol id="results" class="log"></ol>
       </section>

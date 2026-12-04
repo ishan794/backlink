@@ -8,6 +8,7 @@ import { getDb } from "./db/database.js";
 import apiRoutes from "./routes/api.js";
 import { upgradeDraftPosters } from "./services/poster-template-upgrade.js";
 import { BenefitsCampaigns } from "./services/benefits-campaigns.js";
+import { BacklinkSchedule } from "./services/backlinks/schedule.js";
 
 const app = express();
 
@@ -48,7 +49,7 @@ app.use("/storage/raw_images", express.static(CONFIG.RAW_IMAGES_DIR));
 // Backlinks admin panel: its own strict CSP (scripts and styles from this
 // origin only, no framing). Reach it through an SSH tunnel; the page needs
 // the engine key for every API call.
-const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 app.use(["/backlinks-admin", "/backlinks-admin.html", "/backlinks-admin.js", "/backlinks-admin.css"], (_req, res, next) => {
   res.setHeader("Content-Security-Policy", ADMIN_CSP);
   res.setHeader("Cache-Control", "no-store");
@@ -93,6 +94,11 @@ async function bootstrap() {
       const draftTick = () => void BenefitsCampaigns.runDraftTick().catch(() => console.error('[Campaign] Automatic draft generation failed; inspect Gemini configuration and verified claims.'));
       draftTick();
       setInterval(draftTick, 60_000).unref();
+      // Weekly backlink ad schedule: checks every 10 minutes; makes an ad only
+      // when a slot is due and the weekly and per-site caps allow it.
+      const scheduleTick = () => void BacklinkSchedule.tick().catch((e) => console.error("[Backlinks] Schedule pass failed:", e instanceof Error ? e.message.split("\n")[0] : e));
+      setTimeout(scheduleTick, 30_000).unref();
+      setInterval(scheduleTick, 10 * 60_000).unref();
       console.log(`=======================================================`);
       console.log(`🚀 TenderHub.lk Marketing Engine is running!`);
       console.log(`🌐 Admin Dashboard: http://localhost:${CONFIG.PORT}`);

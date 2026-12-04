@@ -34,7 +34,7 @@ export interface SiteInput {
 const TEXT_FIELDS = ["name", "category", "priority", "relevance", "cost", "requirements", "notes", "accepts_lk", "account_status", "backlink_availability", "link_rel_evidence"] as const;
 const ACCOUNT_STATUSES = ["none", "registered", "pending_verification", "registration_unclear", "active", "suspended", "closed"];
 /** Tables holding rows for one site, children before parents. */
-export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials"] as const;
+export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials", "backlink_schedule_runs"] as const;
 const LINK_RELS = ["unknown", "dofollow", "nofollow", "none"];
 
 export class BacklinkRegistry {

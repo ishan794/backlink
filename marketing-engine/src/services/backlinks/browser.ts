@@ -92,6 +92,24 @@ export async function shot(page: Page, siteId: number, label: string) {
   return fs.existsSync(file) ? file : null;
 }
 
+/**
+ * Let a submitted form finish. Single-page apps keep a busy button
+ * ("Signing in…", "Creating account…") while their API call runs, so wait
+ * (up to ~25 s) for the success URL or for the busy label to go away.
+ */
+export async function settleAfterSubmit(page: Page, successUrlPattern?: string) {
+  await page.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => undefined);
+  if (successUrlPattern && await page.waitForURL(new RegExp(successUrlPattern, "i"), { timeout: 25_000 }).then(() => true).catch(() => false)) {
+    await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+    return;
+  }
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll("button, input[type=submit]")).some((b) => {
+    const t = ((b as HTMLElement).innerText || (b as HTMLInputElement).value || "").trim();
+    return /(\.\.\.|…)$|^(signing|logging|creating|submitting|saving|loading|please wait)/i.test(t);
+  }), undefined, { timeout: 25_000, polling: 500 }).catch(() => undefined);
+  await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+}
+
 export async function isSignedIn(page: Page, cfg: LoginConfig, loginUrl: string) {
   if (cfg.success_selector && await page.locator(cfg.success_selector).first().isVisible().catch(() => false)) return true;
   if (cfg.success_url_pattern && new RegExp(cfg.success_url_pattern, "i").test(page.url())) return true;
@@ -162,7 +180,7 @@ export class BacklinkBrowser {
               page.waitForLoadState("domcontentloaded", { timeout: NAV_TIMEOUT }).catch(() => undefined),
               submit.isVisible().then((v) => (v ? submit.click() : pass.press("Enter"))),
             ]);
-            await page.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => undefined);
+            await settleAfterSubmit(page, cfg.success_url_pattern);
 
             check = await pageChallenge(page);
             const needs2fa = /two[- ]factor|verification code|one[- ]time (pass)?code|otp|check your (email|phone)/i.test(await page.content().catch(() => ""));
