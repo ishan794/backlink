@@ -1,0 +1,10 @@
+# Used by BuildKit for deploy/docker/Dockerfile (context: marketing-engine)
+node_modules
+dist
+storage
+test
+.env
+.env.*
+!.env.example
+*.db
+*.log

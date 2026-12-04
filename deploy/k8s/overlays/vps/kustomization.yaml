@@ -1,0 +1,30 @@
+# Single-node k3s on the test VPS. The image is built on the node and
+# imported into k3s containerd (no registry), so it is never pulled.
+#   docker build -f deploy/docker/Dockerfile -t tenderhub-backlinks:1.0.0 marketing-engine
+#   docker save tenderhub-backlinks:1.0.0 | k3s ctr images import -
+#   kubectl apply -k deploy/k8s/overlays/vps
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: ghcr.io/ishan794/tenderhub-backlinks
+    newName: docker.io/library/tenderhub-backlinks
+    newTag: 1.0.0
+patches:
+  - target: { kind: Deployment, name: backlink-engine }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  # The VPS's own public IP, confirmed by the engine's egress check.
+  - target: { kind: ConfigMap, name: backlink-engine-config }
+    patch: |-
+      - op: replace
+        path: /data/BACKLINK_EXPECTED_EGRESS_IP
+        value: 51.79.164.56
+  - target: { kind: PersistentVolumeClaim, name: backlink-engine-storage }
+    patch: |-
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 5Gi

@@ -1,0 +1,54 @@
+# 1) Deny everything in the namespace by default.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# 2) Engine: accept traffic only from the admin web app's namespace, and reach
+#    only DNS and public websites on 80/443. Private ranges and the cloud
+#    metadata endpoint are blocked, so a hostile page loaded by Chromium cannot
+#    reach other cluster services or steal node credentials.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backlink-engine
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: backlink-engine
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              tenderhub.lk/role: admin-web
+      ports:
+        - port: 4000
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+      ports:
+        - { port: 443, protocol: TCP }
+        - { port: 80, protocol: TCP }

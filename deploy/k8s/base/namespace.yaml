@@ -1,0 +1,11 @@
+# Pod Security Admission: the "restricted" profile is enforced, so any pod
+# that runs as root, escalates privileges or keeps capabilities is rejected.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenderhub-backlinks
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

@@ -1,0 +1,12 @@
+# SQLite database, posters, screenshots and sealed sessions. ReadWriteOnce:
+# exactly one engine pod may write it (see strategy: Recreate).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backlink-engine-storage
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
+  # storageClassName: encrypted-ssd   # use an encrypted StorageClass

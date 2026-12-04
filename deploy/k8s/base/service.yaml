@@ -1,0 +1,14 @@
+# Internal only: no Ingress, no LoadBalancer. Admin web app calls it inside
+# the cluster; operators use `kubectl port-forward`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backlink-engine
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: backlink-engine
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
