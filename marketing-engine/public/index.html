@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TenderHub.lk — Social Media Marketing &amp; Facebook Publishing Engine</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Plus Jakarta Sans', sans-serif; }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #0F172A; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body class="bg-[#0B0F19] text-slate-100 min-h-screen flex flex-col custom-scrollbar">
+
+  <!-- TOP APP BAR -->
+  <header class="border-b border-slate-800 bg-[#0F172A]/90 backdrop-blur sticky top-0 z-40 px-6 py-3.5 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-[#0055B8] flex items-center justify-center font-black text-white text-lg shadow-lg shadow-blue-500/20">
+        TH
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="font-black text-lg tracking-tight text-white">TENDER<span class="text-[#0066FF]">HUB</span>.LK</span>
+          <span class="bg-blue-900/60 text-blue-300 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full border border-blue-500/30">Marketing Engine</span>
+        </div>
+        <p class="text-[11px] text-slate-400 font-medium">Automated Social Content &amp; Meta Publishing Pipeline</p>
+      </div>
+    </div>
+
+    <!-- Right Controls -->
+    <div class="flex items-center gap-3">
+      <button onclick="syncFromTenderHub()" id="btnSync" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-2 transition-all active:scale-95 cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <span>Sync Tenders from TenderHub</span>
+      </button>
+
+      <a href="https://tenderhub.lk" target="_blank" class="px-3.5 py-2 bg-[#0055B8] hover:bg-[#004394] text-white text-xs font-black rounded-xl shadow-md transition-all flex items-center gap-1.5">
+        <span>Visit Site</span>
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <!-- METRICS BAR -->
+  <section class="max-w-7xl mx-auto w-full px-6 pt-6">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Pending Review</span>
+        <span id="statPending" class="text-2xl font-black text-amber-400 block mt-1">0</span>
+      </div>
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Published to FB</span>
+        <span id="statPublished" class="text-2xl font-black text-emerald-400 block mt-1">0</span>
+      </div>
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Total Drafts</span>
+        <span id="statTotalPosts" class="text-2xl font-black text-blue-400 block mt-1">0</span>
+      </div>
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Ingested Tenders</span>
+        <span id="statTotalTenders" class="text-2xl font-black text-slate-200 block mt-1">0</span>
+      </div>
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Rejected</span>
+        <span id="statRejected" class="text-2xl font-black text-rose-400 block mt-1">0</span>
+      </div>
+      <div class="bg-[#131B2E] border border-slate-800 rounded-2xl p-4">
+        <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Meta Page Link</span>
+        <span class="text-xs font-bold text-emerald-400 flex items-center gap-1 mt-2.5">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>Official Graph v21</span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN NAVIGATION TABS -->
+  <section class="max-w-7xl mx-auto w-full px-6 pt-6">
+    <div class="flex items-center gap-2 border-b border-slate-800 pb-3">
+      <button onclick="setTab('PENDING_APPROVAL')" id="tabBtnPending" class="px-4 py-2 rounded-xl text-xs font-black transition-all bg-[#0055B8] text-white shadow-sm">
+        Pending Approval (<span id="tabCountPending">0</span>)
+      </button>
+      <button onclick="setTab('PUBLISHED')" id="tabBtnPublished" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-all">
+        Published (<span id="tabCountPublished">0</span>)
+      </button>
+      <button onclick="setTab('ALL')" id="tabBtnAll" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-all">
+        All Marketing Drafts
+      </button>
+      <button onclick="setTab('TENDERS')" id="tabBtnTenders" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-all">
+        Tenders Library
+      </button>
+    </div>
+  </section>
+
+  <!-- CONTENT QUEUE SECTION -->
+  <main class="max-w-7xl mx-auto w-full px-6 py-6 flex-grow">
+    
+    <!-- Loading Spinner -->
+    <div id="loading" class="py-16 text-center text-slate-400">
+      <div class="inline-block w-8 h-8 border-3 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
+      <p class="mt-3 text-xs font-semibold">Loading marketing content queue...</p>
+    </div>
+
+    <!-- Posts Grid -->
+    <div id="postsGrid" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <!-- Dynamic Post Cards -->
+    </div>
+
+    <!-- Empty State -->
+    <div id="emptyState" class="hidden py-20 text-center bg-[#131B2E] border border-slate-800 rounded-3xl p-8">
+      <div class="w-16 h-16 rounded-2xl bg-blue-900/30 text-blue-400 flex items-center justify-center mx-auto mb-4">
+        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+      </div>
+      <h3 class="text-lg font-black text-white mb-1">No Marketing Posts in this Tab</h3>
+      <p class="text-xs text-slate-400 max-w-md mx-auto mb-6">Click &quot;Sync Tenders from TenderHub&quot; above to automatically ingest live notices and generate smart branded posters and Facebook captions.</p>
+      <button onclick="syncFromTenderHub()" class="px-5 py-2.5 bg-[#0055B8] hover:bg-[#004394] text-white text-xs font-black rounded-xl shadow-md">
+        Sync Active Tenders Now
+      </button>
+    </div>
+
+  </main>
+
+  <!-- REVIEW & EDIT MODAL (WITH LIVE FACEBOOK SIMULATOR) -->
+  <div id="modalReview" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md hidden flex items-center justify-center p-4">
+    <div class="bg-[#0F172A] border border-slate-700 w-full max-w-6xl max-h-[92vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-fadeIn">
+      
+      <!-- Modal Header -->
+      <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#131B2E]">
+        <div class="flex items-center gap-3">
+          <span class="w-3 h-3 rounded-full bg-amber-400 animate-pulse"></span>
+          <h2 class="text-base font-black text-white">Quality Control &amp; Facebook Review</h2>
+          <span id="modalRefPill" class="text-xs font-mono font-bold bg-slate-800 text-blue-300 px-2.5 py-0.5 rounded-md">REF</span>
+        </div>
+        <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer">
+          &times;
+        </button>
+      </div>
+
+      <!-- Modal Body (Two-Column: Left = Facebook Simulator, Right = Controls & Editor) -->
+      <div class="flex-grow overflow-y-auto custom-scrollbar p-6 grid grid-cols-1 lg:grid-cols-12 gap-8">
+        
+        <!-- LEFT: AUTHENTIC FACEBOOK FEED POST SIMULATOR -->
+        <div class="lg:col-span-6 flex flex-col gap-3">
+          <span class="text-[11px] font-black uppercase tracking-wider text-slate-400">Live Facebook Feed Simulation</span>
+          
+          <div class="bg-[#242526] text-[#E4E6EB] rounded-2xl border border-[#3A3B3C] shadow-2xl overflow-hidden">
+            
+            <!-- Facebook Header -->
+            <div class="p-3.5 flex items-center justify-between border-b border-[#3A3B3C]/50">
+              <div class="flex items-center gap-2.5">
+                <div class="w-10 h-10 rounded-full bg-[#0055B8] flex items-center justify-center text-white font-black text-sm border border-blue-400">
+                  TH
+                </div>
+                <div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-bold text-sm text-white hover:underline cursor-pointer">TenderHub.lk</span>
+                    <span class="w-3.5 h-3.5 bg-[#1877F2] rounded-full flex items-center justify-center text-[9px] text-white font-black">✓</span>
+                  </div>
+                  <div class="text-[11px] text-[#B0B3B8] flex items-center gap-1">
+                    <span>Just now</span> &bull; <span>🌐</span>
+                  </div>
+                </div>
+              </div>
+              <div class="text-[#B0B3B8] font-bold text-lg cursor-pointer">&bull;&bull;&bull;</div>
+            </div>
+
+            <!-- Facebook Post Caption -->
+            <div id="simCaption" class="px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap select-text break-words">
+              Loading caption...
+            </div>
+
+            <!-- Facebook Poster Image Component -->
+            <div class="relative bg-black w-full overflow-hidden border-t border-b border-[#3A3B3C]/50 flex items-center justify-center">
+              <img id="simPosterImg" src="" alt="Generated Poster" class="w-full h-auto object-contain max-h-[460px] bg-slate-950" />
+            </div>
+
+            <!-- Simulated Facebook Engagement Bar -->
+            <div class="px-4 py-2.5 border-t border-[#3A3B3C] text-[11px] text-[#B0B3B8] flex items-center justify-between">
+              <span class="flex items-center gap-1">👍❤️ 14</span>
+              <span>2 Comments &bull; 5 Shares</span>
+            </div>
+            <div class="px-3 py-1.5 border-t border-[#3A3B3C] flex items-center justify-around text-xs font-bold text-[#B0B3B8]">
+              <span class="py-1 px-3 hover:bg-[#3A3B3C] rounded-lg cursor-pointer">👍 Like</span>
+              <span class="py-1 px-3 hover:bg-[#3A3B3C] rounded-lg cursor-pointer">💬 Comment</span>
+              <span class="py-1 px-3 hover:bg-[#3A3B3C] rounded-lg cursor-pointer">↗ Share</span>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- RIGHT: EDITING CONTROLS & APPROVE ACTION -->
+        <div class="lg:col-span-6 flex flex-col gap-4">
+          
+          <div class="bg-[#131B2E] border border-slate-800 p-5 rounded-2xl">
+            <span class="text-[11px] font-black uppercase tracking-wider text-slate-400 block mb-2">Tender Verification Info</span>
+            <div class="text-xs space-y-1 text-slate-300">
+              <div><strong class="text-white">Title:</strong> <span id="infoTitle">-</span></div>
+              <div><strong class="text-white">Procuring Buyer:</strong> <span id="infoBuyer" class="text-blue-300">-</span></div>
+              <div><strong class="text-white">Closing Date:</strong> <span id="infoClosing" class="text-rose-400 font-bold">-</span></div>
+              <div><strong class="text-white">Category:</strong> <span id="infoCategory">-</span></div>
+              <div><strong class="text-white">Tender URL:</strong> <a id="infoUrl" href="#" target="_blank" class="text-blue-400 hover:underline break-all">-</a></div>
+            </div>
+          </div>
+
+          <!-- Edit Headline & Caption -->
+          <div class="space-y-3">
+            <div>
+              <label class="text-xs font-bold text-slate-300 block mb-1">Headline</label>
+              <input type="text" id="inputHeadline" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2.5 text-xs text-white outline-none focus:border-blue-500 transition-all font-semibold" />
+            </div>
+
+            <div>
+              <label class="text-xs font-bold text-slate-300 block mb-1">Facebook Caption</label>
+              <textarea id="inputCaption" rows="7" class="w-full rounded-xl bg-slate-900 border border-slate-700 p-3.5 text-xs text-white outline-none focus:border-blue-500 transition-all leading-relaxed custom-scrollbar"></textarea>
+            </div>
+
+            <div>
+              <label class="text-xs font-bold text-slate-300 block mb-1">Hashtags</label>
+              <input type="text" id="inputHashtags" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2 text-xs text-blue-300 outline-none focus:border-blue-500 font-mono" />
+            </div>
+          </div>
+
+          <!-- Poster Styling Controls -->
+          <div class="bg-[#131B2E] border border-slate-800 p-4 rounded-2xl flex items-center justify-between gap-4">
+            <div>
+              <label class="text-[11px] font-black uppercase text-slate-400 block mb-1">Template Style</label>
+              <select id="selectTemplate" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white font-bold outline-none">
+                <option value="tenderhub-emerald-v1" selected>TenderHub Emerald — Procurement Graphic (Square 1:1)</option>
+                <option value="tenderhub-coastal-v1">TenderHub Coastal — Document Header 25% (Square 1:1)</option>
+              </select>
+            </div>
+
+            <button onclick="regeneratePoster()" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition-all">
+              <span>Re-render Poster</span>
+            </button>
+          </div>
+
+          <!-- Actions Strip -->
+          <div class="pt-4 border-t border-slate-800 flex items-center justify-between gap-3">
+            <button onclick="rejectCurrentPost()" class="px-4 py-2.5 bg-rose-900/30 hover:bg-rose-900/50 text-rose-300 text-xs font-black rounded-xl border border-rose-500/30 transition-all">
+              Reject Post
+            </button>
+
+            <div class="flex items-center gap-2">
+              <button onclick="saveChanges()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-black rounded-xl border border-slate-700 transition-all">
+                Save Edits
+              </button>
+
+              <button onclick="approveAndPublish()" id="btnApprove" class="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black rounded-xl shadow-lg shadow-emerald-500/20 transition-all flex items-center gap-2 active:scale-95 cursor-pointer">
+                <span>APPROVE &amp; PUBLISH TO FACEBOOK</span>
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+              </button>
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+
+    </div>
+  </div>
+
+  <!-- JAVASCRIPT APP LOGIC -->
+  <script>
+    let currentTab = 'PENDING_APPROVAL';
+    let allPosts = [];
+    let activePost = null;
+
+    async function loadStats() {
+      try {
+        const res = await fetch('/api/v1/stats');
+        const json = await res.json();
+        if (json.success) {
+          const d = json.data;
+          document.getElementById('statPending').textContent = d.pendingApproval;
+          document.getElementById('statPublished').textContent = d.published;
+          document.getElementById('statTotalPosts').textContent = d.totalPosts;
+          document.getElementById('statTotalTenders').textContent = d.totalTenders;
+          document.getElementById('statRejected').textContent = d.rejected;
+          document.getElementById('tabCountPending').textContent = d.pendingApproval;
+          document.getElementById('tabCountPublished').textContent = d.published;
+        }
+      } catch (err) {
+        console.error('Failed to load stats', err);
+      }
+    }
+
+    async function loadPosts() {
+      document.getElementById('loading').classList.remove('hidden');
+      document.getElementById('postsGrid').classList.add('hidden');
+      document.getElementById('emptyState').classList.add('hidden');
+
+      try {
+        const res = await fetch(`/api/v1/marketing-posts?status=${currentTab}`);
+        const json = await res.json();
+        allPosts = json.data || [];
+
+        renderPosts();
+      } catch (err) {
+        console.error('Failed to load posts', err);
+      } finally {
+        document.getElementById('loading').classList.add('hidden');
+      }
+    }
+
+    function renderPosts() {
+      const grid = document.getElementById('postsGrid');
+      const empty = document.getElementById('emptyState');
+      grid.innerHTML = '';
+
+      if (allPosts.length === 0) {
+        empty.classList.remove('hidden');
+        return;
+      }
+
+      empty.classList.add('hidden');
+      grid.classList.remove('hidden');
+
+      allPosts.forEach(post => {
+        const card = document.createElement('div');
+        card.className = 'bg-[#131B2E] border border-slate-800 hover:border-blue-500/50 rounded-3xl overflow-hidden shadow-lg transition-all hover:-translate-y-1 flex flex-col justify-between';
+
+        const statusColors = {
+          'PENDING_APPROVAL': 'bg-amber-900/40 text-amber-300 border-amber-500/40',
+          'EDITED': 'bg-blue-900/40 text-blue-300 border-blue-500/40',
+          'PUBLISHED': 'bg-emerald-900/40 text-emerald-300 border-emerald-500/40',
+          'REJECTED': 'bg-rose-900/40 text-rose-300 border-rose-500/40',
+          'PUBLISHING': 'bg-purple-900/40 text-purple-300 border-purple-500/40 animate-pulse',
+        };
+
+        const statusClass = statusColors[post.status] || 'bg-slate-800 text-slate-300';
+        const posterSrc = post.poster_url || '/placeholder.png';
+
+        card.innerHTML = `
+          <div>
+            <div class="relative bg-black h-56 overflow-hidden flex items-center justify-center">
+              <img src="${posterSrc}" alt="Poster" class="w-full h-full object-cover" />
+              <div class="absolute top-3 right-3">
+                <span class="text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${statusClass}">
+                  ${post.status.replace('_', ' ')}
+                </span>
+              </div>
+              <div class="absolute bottom-3 left-3 bg-black/75 px-2.5 py-0.5 rounded-md text-[10px] font-mono text-blue-300 font-bold">
+                REF: ${post.reference || post.source_id}
+              </div>
+            </div>
+
+            <div class="p-5">
+              <div class="text-[11px] font-bold text-blue-400 uppercase tracking-wider mb-1">${post.category || 'Procurement'}</div>
+              <h3 class="font-bold text-sm text-white line-clamp-2 mb-2 leading-snug">${post.title}</h3>
+              <p class="text-xs text-slate-400 mb-3">${post.buyer || 'Official Authority'}</p>
+              
+              <div class="bg-slate-900/80 rounded-xl p-2.5 text-xs text-slate-300 font-medium line-clamp-2">
+                ${post.caption || 'No caption generated'}
+              </div>
+            </div>
+          </div>
+
+          <div class="p-5 pt-0 border-t border-slate-800/80 mt-4 flex items-center justify-between">
+            <span class="text-[11px] font-bold text-rose-400">📅 ${post.closing_at ? new Date(post.closing_at).toLocaleDateString() : 'Closing Soon'}</span>
+            
+            <button onclick="openReviewModal(${post.id})" class="px-4 py-2 bg-[#0055B8] hover:bg-[#004394] text-white text-xs font-black rounded-xl transition-all shadow-md active:scale-95 cursor-pointer">
+              Review &amp; Publish &rarr;
+            </button>
+          </div>
+        `;
+
+        grid.appendChild(card);
+      });
+    }
+
+    function setTab(tab) {
+      currentTab = tab;
+      ['Pending', 'Published', 'All'].forEach(t => {
+        const btn = document.getElementById('tabBtn' + t);
+        if (btn) {
+          if (currentTab === t.toUpperCase() || (t === 'Pending' && currentTab === 'PENDING_APPROVAL')) {
+            btn.className = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-[#0055B8] text-white shadow-sm';
+          } else {
+            btn.className = 'px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-all';
+          }
+        }
+      });
+      loadPosts();
+    }
+
+    async function openReviewModal(postId) {
+      try {
+        const res = await fetch(`/api/v1/marketing-posts/${postId}`);
+        const json = await res.json();
+        if (!json.success) return alert(json.error);
+
+        activePost = json.data;
+        const currentVer = activePost.versions?.[0] || {};
+
+        document.getElementById('modalRefPill').textContent = activePost.reference;
+        document.getElementById('infoTitle').textContent = activePost.title;
+        document.getElementById('infoBuyer').textContent = activePost.buyer || 'Official Authority';
+        document.getElementById('infoClosing').textContent = activePost.closing_at ? new Date(activePost.closing_at).toLocaleDateString() : 'Refer Dossier';
+        document.getElementById('infoCategory').textContent = activePost.category || '-';
+        document.getElementById('infoUrl').textContent = activePost.tender_url;
+        document.getElementById('infoUrl').href = activePost.tender_url;
+
+        document.getElementById('inputHeadline').value = currentVer.headline || '';
+        document.getElementById('inputCaption').value = currentVer.caption || '';
+        document.getElementById('inputHashtags').value = currentVer.hashtags || '';
+
+        // Live Facebook Simulator Update
+        updateSimulation();
+
+        // Listen for live input changes
+        document.getElementById('inputCaption').oninput = updateSimulation;
+        document.getElementById('inputHashtags').oninput = updateSimulation;
+
+        document.getElementById('modalReview').classList.remove('hidden');
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function updateSimulation() {
+      const caption = document.getElementById('inputCaption').value;
+      const hashtags = document.getElementById('inputHashtags').value;
+      const posterUrl = activePost.versions?.[0]?.poster_url || '';
+
+      document.getElementById('simCaption').textContent = `${caption}\n\n${hashtags}`;
+      document.getElementById('simPosterImg').src = posterUrl;
+    }
+
+    function closeModal() {
+      document.getElementById('modalReview').classList.add('hidden');
+      activePost = null;
+    }
+
+    async function saveChanges() {
+      if (!activePost) return;
+      const headline = document.getElementById('inputHeadline').value;
+      const caption = document.getElementById('inputCaption').value;
+      const hashtags = document.getElementById('inputHashtags').value;
+
+      try {
+        const res = await fetch(`/api/v1/marketing-posts/${activePost.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ headline, caption, hashtags })
+        });
+        const json = await res.json();
+        if (json.success) {
+          alert('Revisions saved successfully!');
+          openReviewModal(activePost.id);
+          loadPosts();
+          loadStats();
+        } else {
+          alert(json.error);
+        }
+      } catch (err) {
+        alert('Network error while saving changes');
+      }
+    }
+
+    async function regeneratePoster() {
+      if (!activePost) return;
+      const templateId = document.getElementById('selectTemplate').value;
+
+      try {
+        const res = await fetch(`/api/v1/marketing-posts/${activePost.id}/regenerate-poster`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ templateId })
+        });
+        const json = await res.json();
+        if (json.success) {
+          alert('New poster rendered!');
+          openReviewModal(activePost.id);
+        } else {
+          alert(json.error);
+        }
+      } catch (err) {
+        alert('Failed to re-render poster');
+      }
+    }
+
+    async function approveAndPublish() {
+      if (!activePost) return;
+      if (!confirm('Are you sure you want to approve and publish this exact post to the official TenderHub.lk Facebook Page?')) return;
+
+      const btn = document.getElementById('btnApprove');
+      btn.disabled = true;
+      btn.textContent = 'Publishing to Meta...';
+
+      try {
+        const res = await fetch(`/api/v1/marketing-posts/${activePost.id}/approve-and-publish`, {
+          method: 'POST'
+        });
+        const json = await res.json();
+        if (json.success) {
+          alert(`🎉 SUCCESS!\n\nPost published to Facebook!\nPost ID: ${json.fbPostId}\nURL: ${json.publishedUrl || 'N/A'}${json.isSimulated ? '\n(Verified Simulated Run - Add FACEBOOK_PAGE_ACCESS_TOKEN in .env for live API)' : ''}`);
+          closeModal();
+          loadPosts();
+          loadStats();
+        } else {
+          alert(`Publishing failed: ${json.errorMessage || json.error}`);
+        }
+      } catch (err) {
+        alert('Error publishing to Facebook');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'APPROVE & PUBLISH TO FACEBOOK';
+      }
+    }
+
+    async function rejectCurrentPost() {
+      if (!activePost) return;
+      if (!confirm('Reject this marketing post?')) return;
+
+      try {
+        const res = await fetch(`/api/v1/marketing-posts/${activePost.id}/reject`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Admin rejected' })
+        });
+        const json = await res.json();
+        if (json.success) {
+          closeModal();
+          loadPosts();
+          loadStats();
+        }
+      } catch (err) {
+        alert('Error rejecting post');
+      }
+    }
+
+    async function syncFromTenderHub() {
+      const btn = document.getElementById('btnSync');
+      btn.disabled = true;
+      btn.innerHTML = 'Syncing...';
+
+      try {
+        const res = await fetch('/api/v1/ingest/sync-existing?limit=20', { method: 'POST' });
+        const json = await res.json();
+        if (json.success) {
+          alert(`Sync Complete!\n\nFetched: ${json.fetched} tenders\nNew Ingested: ${json.imported}\nMarketing Drafts Created: ${json.draftsCreated}`);
+          loadStats();
+          loadPosts();
+        } else {
+          alert('Sync error: ' + json.error);
+        }
+      } catch (err) {
+        alert('Could not reach TenderHub API');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg><span>Sync Tenders from TenderHub</span>`;
+      }
+    }
+
+    // Init
+    loadStats();
+    loadPosts();
+  </script>
+</body>
+</html>

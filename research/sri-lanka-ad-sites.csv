@@ -1,0 +1,67 @@
+Priority,Site,URL,Category,Free posting (per site's own claim),Status (checked 2026-12-04),Posted? (Y/N),Date posted,Ad / listing URL,Link live? (Y/N),Login email,Notes
+1,Google Business Profile,https://business.google.com,Business profile (Maps + Search),Free,Live,,,,,,Do this first - most important
+1,ikman.lk,https://ikman.lk,General classifieds (largest in LK),Free with monthly limits per category,Live,,,,,,
+1,patpat.lk,https://patpat.lk,"Vehicles, property, general",Free basic listings,Live (blocks bots),,,,,,
+1,hitad.lk,https://hitad.lk,General classifieds,Free,Live,,,,,,
+1,lankapropertyweb.com,https://www.lankapropertyweb.com,Property,Free for some provinces / rooms; else paid,Live,,,,,,
+1,house.lk,https://house.lk,Property,Free for owners,Live,,,,,,Same owner as lankapropertyweb
+1,riyasewana.com,https://riyasewana.com,"Vehicles, parts",Free,Live (blocks bots),,,,,,
+1,topjobs.lk,https://www.topjobs.lk,Jobs,Paid,Live,,,,,,Only if hiring
+1,xpress.jobs,https://xpress.jobs,Jobs,Check,Live,,,,,,Only if hiring
+1,srilankabusiness.com,https://www.srilankabusiness.com,EDB exporter directory,Check,Live,,,,,,Only if you export
+2,jiji.lk,https://jiji.lk,"General (electronics, phones, fashion)",Free with limits,Live,,,,,,
+2,saleme.lk,https://saleme.lk,"General, local services",Free,Live,,,,,,
+2,buysell.lk,https://buysell.lk,"General, tech, vehicles",Free unlimited,Live,,,,,,
+2,yaka.lk,https://yaka.lk,"General, vehicles, property, jobs",Free (paid Top Ads),Live,,,,,,
+2,samata.lk,https://samata.lk,General,Free (paid boosts),Live,,,,,,
+2,pola.lk,https://pola.lk,General,Free no limit,Live,,,,,,
+2,lkads.lk,https://lkads.lk,General (all 25 districts),Free,Live,,,,,,
+2,admart.lk,https://admart.lk,"General, vehicles, property",Free,Live,,,,,,
+2,adceylon.lk,https://www.adceylon.lk,General,Free,Live,,,,,,
+2,myoffers.lk,https://www.myoffers.lk,General,Free,Live,,,,,,
+2,cityads.lk,https://www.cityads.lk,General,Free,Live,,,,,,
+2,adslane.lk,https://adslane.lk,General,Depends on package,Live,,,,,,
+2,easyadz.lk,https://easyadz.lk,"Tech, appliances, used items",Free,Live,,,,,,
+2,lankadz.lk,https://lankadz.lk,"Electronics, household, small business",Free,Live,,,,,,
+2,selling.lk,https://www.selling.lk,General,Free (beta),Live,,,,,,
+2,ads-sl.com,https://www.ads-sl.com,"General, rooms, personal",Free,Live,,,,,,
+2,autolanka.com,https://autolanka.com,Vehicles,Check,Live,,,,,,
+2,itpro.lk,https://itpro.lk,IT jobs,Free,Live,,,,,,Only if hiring IT
+2,jobpal.lk,https://jobpal.lk,Jobs,Check,Live,,,,,,
+2,myjobs.lk,https://myjobs.lk,Jobs,Check,Live,,,,,,
+2,elakiri.com,https://elakiri.com,Community forum,Free,Live,,,,,,Participate - don't spam
+2,sripages.lk,https://www.sripages.lk,Business directory,Free basic listing,Live,,,,,,
+2,slpages.lk,https://www.slpages.lk,Business directory,Free,Live,,,,,,
+2,bizgrid.lk,https://bizgrid.lk,Business directory,Free (needs BR number),Live,,,,,,
+2,ontop.lk,https://ontop.lk/add-listing,Business directory,Free plan,Live,,,,,,
+2,ten.lk,https://ten.lk,Business directory,Check,Live,,,,,,
+2,contacts.lk,https://www.contacts.lk,Business directory,Free basic,Live,,,,,,
+2,spizon.lk,https://spizon.lk/list-your-business,Business directory + ads,Free,Live,,,,,,
+2,brandmix.lk,https://brandmix.lk,Business directory,Free,Live,,,,,,
+2,lankayp.com,https://lankayp.com,Business directory (Yellow Pages),Check,Live,,,,,,
+3,adsme.lk,https://adsme.lk,General classifieds,Check,Live,,,,,,Smaller site
+3,buyme.lk,https://buyme.lk,General classifieds,Check,Live,,,,,,Smaller site
+3,ape.lk,https://ape.lk,General,Check,Live,,,,,,Smaller site
+3,nice.lk,https://nice.lk,General,Check,Live,,,,,,Smaller site
+3,kapuwa.com,https://kapuwa.com,General / matrimonial,Check,Live,,,,,,Smaller site
+3,weladama.com,https://weladama.com,General classifieds,Check,Live,,,,,,Smaller site
+3,lankabuysell.com,https://lankabuysell.com,General classifieds,Check,Live,,,,,,Smaller site
+3,srilankasale.com,https://srilankasale.com,General classifieds,Check,Live,,,,,,Smaller site
+3,lankaliving.lk,https://lankaliving.lk,General listings,Check,Live,,,,,,Smaller site
+3,lankalinksystems.com,https://lankalinksystems.com/classifieds,General classifieds,Check,Live,,,,,,Smaller site
+3,infolanka.com,https://www.infolanka.com/classifieds,General classifieds,Check,Live,,,,,,Old portal
+3,lankaland.lk,https://lankaland.lk,Property,Check,Live,,,,,,
+3,ceylonproperty.lk,https://ceylonproperty.lk,Property,Check,Live,,,,,,
+3,new.lk,https://new.lk,General,Check,Redirects - check,,,,,,
+3,adsup.lk,https://adsup.lk,General,Free lifetime,Homepage 404 - check,,,,,,
+3,lankatopjobs.org,https://lankatopjobs.org,Jobs,Free,Server error - check,,,,,,
+X,fastad.lk,,General,,DEAD - skip,,,,,,
+X,lankatik.com,,General,,DEAD - skip,,,,,,
+X,kotuwa.com,,General,,DEAD - skip,,,,,,
+X,onlinepola.lk,,General,,DEAD - skip,,,,,,
+X,riyapola.com,,General,,DEAD - skip,,,,,,
+X,smartmarket.lk,,General,,DEAD - skip,,,,,,
+X,srilanka.adhoards.com,,General,,DEAD - skip,,,,,,
+X,advertisement.lk,,General,,DEAD - skip,,,,,,
+X,clickooz.com,,General,,DEAD - skip,,,,,,
+X,carmudi.lk,,Vehicles,,DEAD - skip,,,,,,

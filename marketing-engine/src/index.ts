@@ -1,0 +1,96 @@
+import express from "express";
+import { timingSafeEqual } from "crypto";
+import helmet from "helmet";
+import morgan from "morgan";
+import path from "path";
+import { CONFIG } from "./config/env.js";
+import { getDb } from "./db/database.js";
+import apiRoutes from "./routes/api.js";
+import { upgradeDraftPosters } from "./services/poster-template-upgrade.js";
+import { BenefitsCampaigns } from "./services/benefits-campaigns.js";
+
+const app = express();
+
+// Security and middleware
+app.use(helmet({
+  contentSecurityPolicy: false, // allow loading local images & external fonts in dashboard
+  crossOriginResourcePolicy: { policy: "cross-origin" }
+}));
+app.use(morgan("dev"));
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+
+// Container/orchestrator probe. It deliberately exposes no configuration,
+// account, token, or campaign data. bootstrap() only starts listening after
+// the persistent SQLite store has opened and migrated successfully.
+app.get("/health", (_req, res) => {
+  res.setHeader("cache-control", "no-store");
+  res.status(200).json({ status: "ok", service: "marketing" });
+});
+
+// Serve rendered posters and pristine notice images only. The storage
+// directory also holds the database (with sealed social tokens), which must
+// never be reachable over HTTP.
+app.use("/storage/posters", (req, res, next) => {
+  let filePath: string;
+  try { filePath = decodeURIComponent(req.path); }
+  catch { return res.status(400).end(); }
+  if (!/^\/benefit-\d+\.jpg$/.test(filePath)) return next();
+  const expected = CONFIG.MARKETING_API_KEY;
+  const supplied = req.header("x-marketing-key") || "";
+  const left = Buffer.from(expected);
+  const right = Buffer.from(supplied);
+  if (!expected || left.length !== right.length || !timingSafeEqual(left, right)) return res.status(403).end();
+  next();
+}, express.static(CONFIG.POSTERS_DIR));
+app.use("/storage/raw_images", express.static(CONFIG.RAW_IMAGES_DIR));
+
+// Serve Admin Dashboard frontend
+app.use(express.static(path.resolve(process.cwd(), "public")));
+
+// Mount API routes
+app.use("/api/v1", (req, res, next) => {
+  const expected = CONFIG.MARKETING_API_KEY;
+  const supplied = req.header("x-marketing-key") || "";
+  const left = Buffer.from(expected);
+  const right = Buffer.from(supplied);
+  if (!expected || left.length !== right.length || !timingSafeEqual(left, right)) {
+    res.status(403).json({ success: false, error: "Forbidden" });
+    return;
+  }
+  next();
+}, apiRoutes);
+
+// Catch-all route to serve Admin Dashboard
+app.get("*", (req, res) => {
+  res.sendFile(path.resolve(process.cwd(), "public", "index.html"));
+});
+
+// Start Server
+async function bootstrap() {
+  try {
+    // Initialize DB
+    await getDb();
+    console.log("[Server] Database initialized successfully.");
+    // Background migration never publishes externally or blocks the console.
+    void upgradeDraftPosters().catch(error => console.error("[PosterTemplate] Upgrade failed:", error.message));
+
+    app.listen(CONFIG.PORT, () => {
+      // Recover today's campaign slot on startup; database weekly_slot keeps
+      // this safe alongside the existing cron worker. Never approves posts.
+      const draftTick = () => void BenefitsCampaigns.runDraftTick().catch(() => console.error('[Campaign] Automatic draft generation failed; inspect Gemini configuration and verified claims.'));
+      draftTick();
+      setInterval(draftTick, 60_000).unref();
+      console.log(`=======================================================`);
+      console.log(`🚀 TenderHub.lk Marketing Engine is running!`);
+      console.log(`🌐 Admin Dashboard: http://localhost:${CONFIG.PORT}`);
+      console.log(`📡 REST API Base:  http://localhost:${CONFIG.PORT}/api/v1`);
+      console.log(`=======================================================`);
+    });
+  } catch (err) {
+    console.error("[Server] Fatal error during bootstrap:", err);
+    process.exit(1);
+  }
+}
+
+bootstrap();

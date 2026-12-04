@@ -1,0 +1,10 @@
+﻿node_modules/
+dist/
+storage/posters/*.jpg
+storage/posters/*.png
+storage/raw_images/*
+storage/*.db
+storage/*.db*
+.env
+.DS_Store
+*.log

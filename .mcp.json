@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "tenderhub-backlinks": {
+      "command": "node",
+      "args": ["marketing-engine/mcp/backlinks-mcp.mjs"],
+      "env": {
+        "BACKLINK_ENGINE_URL": "${BACKLINK_ENGINE_URL:-http://127.0.0.1:4000}",
+        "MARKETING_API_KEY": "${MARKETING_API_KEY}",
+        "BACKLINK_MCP_ACTOR": "mcp-claude"
+      }
+    }
+  }
+}

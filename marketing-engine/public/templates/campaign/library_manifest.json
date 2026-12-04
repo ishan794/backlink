@@ -1,0 +1,77 @@
+{
+  "brand": "TenderHub",
+  "format": "PNG 1080x1350",
+  "design_system": {
+    "colors": {
+      "navy": "#06264E",
+      "deep": "#071B39",
+      "primary_blue": "#0764D5",
+      "yellow": "#FFCB05",
+      "light_blue": "#E7F2FF"
+    },
+    "typography": "Brand font must be configured by app; do not render headline text into background images"
+  },
+  "assets": [
+    {
+      "id": "intro",
+      "file": "assets/01_intro_background.png",
+      "best_for": [
+        "general introduction",
+        "product overview"
+      ],
+      "text_tone": "light",
+      "safe_zone": [
+        80,
+        160,
+        575,
+        600
+      ]
+    },
+    {
+      "id": "benefits",
+      "file": "assets/02_benefits_background.png",
+      "best_for": [
+        "feature benefits",
+        "product value"
+      ],
+      "text_tone": "dark",
+      "safe_zone": [
+        80,
+        160,
+        530,
+        720
+      ]
+    },
+    {
+      "id": "notifications",
+      "file": "assets/03_notifications_background.png",
+      "best_for": [
+        "email alerts",
+        "notifications"
+      ],
+      "text_tone": "light",
+      "safe_zone": [
+        80,
+        160,
+        575,
+        720
+      ]
+    },
+    {
+      "id": "howto",
+      "file": "assets/04_how_it_works_background.png",
+      "best_for": [
+        "how to search",
+        "educational posts"
+      ],
+      "text_tone": "dark",
+      "safe_zone": [
+        80,
+        160,
+        550,
+        800
+      ]
+    }
+  ],
+  "usage": "Poster background only. Overlay a real brand logo, validated AI copy and CTA in HTML/CSS. Human-review AI marketing claims before publishing."
+}
