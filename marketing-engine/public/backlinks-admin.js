@@ -271,6 +271,12 @@
   });
   ["#filter", "#needs-person", "#with-cred"].forEach((s) => $(s).addEventListener("input", renderSites));
   $("#refresh").addEventListener("click", refresh);
+  $("#import-additional").addEventListener("click", (event) => {
+    run("Import researched websites", async () => {
+      const result = await api("POST", "/sites/import-additional");
+      return `${result.created} added, ${result.skipped.length} skipped.`;
+    }, event.currentTarget).then(refresh);
+  });
 
   if (sessionStorage.getItem(KEY)) { $("#unlock").hidden = true; $("#app").hidden = false; $("#lock").hidden = false; refresh(); }
 })();

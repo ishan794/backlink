@@ -51,6 +51,12 @@ export class BacklinksController {
       return BacklinkRegistry.importCsv(req.body.csv, who(req));
     });
   }
+  static importAdditionalSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const csv = await fs.promises.readFile(path.resolve("data/backlink-additional.csv"), "utf8");
+      return BacklinkRegistry.importCsv(csv, who(req), true);
+    });
+  }
   static automationPolicy(req: Request, res: Response) {
     const b = req.body || {};
     return run(res, async () => publicSite(await BacklinkRegistry.setAutomationPolicy(id(req), b.policy, b.publisher, b.terms_confirmed === true, who(req))));

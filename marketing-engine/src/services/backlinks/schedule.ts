@@ -3,9 +3,10 @@ import { queryAll, queryOne, execute } from "../../db/database.js";
 import { CONFIG } from "../../config/env.js";
 import { BacklinkContent, type ContentRules } from "./content.js";
 import { BacklinkCredentials } from "./credentials.js";
+import { BacklinkAccounts } from "./register.js";
 import { BacklinkWorker } from "./worker.js";
 import { BacklinkMonitor } from "./monitor.js";
-import { oneListing } from "./publishers.js";
+import { oneListing, type FormConfig } from "./publishers.js";
 import { allDesigns, parseDesignKey, saveAdPosterWithHash, AD_POSTER_DESIGN_COUNT, AD_POSTER_FORMATS, type AdPosterFormat } from "./ad-poster.js";
 import { BacklinkError, logActivity, sqlNow } from "./common.js";
 
@@ -170,7 +171,8 @@ export class BacklinkSchedule {
     const out: any[] = [];
     for (const site of sites) {
       if (site.week_runs >= s.per_site_weekly_limit) continue;
-      const cfg = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
+      if (["needs_human", "blocked"].includes(site.login_status)) continue;
+      const cfg: FormConfig | null = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
       if (site.automation_policy === "browser_permitted" ? oneListing(cfg) : false) {
         const prior = await queryOne("SELECT id FROM backlink_publications WHERE site_id = ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW')", [site.id]);
         if (prior) continue;
@@ -256,6 +258,15 @@ export class BacklinkSchedule {
     for (const site of await this.eligible(c.dayKey, s, row.id)) {
       let file: string | null = null;
       try {
+        if (site.automation_policy === "browser_permitted") {
+          const form: FormConfig | null = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
+          if (!form?.no_login && !form?.creates_account) {
+            const account = await BacklinkAccounts.ensure(site.id, actor);
+            if (account.status !== "signed_in") {
+              throw new BacklinkError(`Account preparation stopped: ${account.status}.`);
+            }
+          }
+        }
         const rules: ContentRules = site.content_rules_json ? JSON.parse(site.content_rules_json) : {};
         const format: AdPosterFormat = rules.poster_format && rules.poster_format in AD_POSTER_FORMATS ? rules.poster_format : "portrait";
         const poster = await saveAdPosterWithHash(`daily-${c.dayKey}-${row.slot}-site-${site.id}`, { design, format, activeTenders });

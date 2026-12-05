@@ -156,7 +156,7 @@ export class BacklinkRegistry {
    * Import the researched opportunity sheet. Existing domains are updated, not
    * duplicated. Rows without a usable URL are reported back, never invented.
    */
-  static async importCsv(csv: string, actor: string) {
+  static async importCsv(csv: string, actor: string, skipExisting = false) {
     const rows = parseCsv(csv);
     if (rows.length < 2) throw new BacklinkError("CSV has no data rows.");
     const header = rows[0].map((h) => h.trim().toLowerCase());
@@ -190,7 +190,9 @@ export class BacklinkRegistry {
       try {
         const domain = domainOf(rawUrl);
         const existing = await queryOne<{ id: number }>("SELECT id FROM backlink_sites WHERE domain = ?", [domain]);
-        if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
+        if (existing && skipExisting) {
+          result.skipped.push({ row: r + 1, reason: "Domain already exists" });
+        } else if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
         else { await this.create(input, actor); result.created++; }
       } catch (e) {
         result.skipped.push({ row: r + 1, reason: (e as Error).message });

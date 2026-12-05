@@ -34,6 +34,7 @@ router.get("/backlinks/activity", BacklinksController.activity);
 router.get("/backlinks/sites", BacklinksController.sites);
 router.post("/backlinks/sites", BacklinksController.createSite);
 router.post("/backlinks/sites/import", BacklinksController.importSites);
+router.post("/backlinks/sites/import-additional", BacklinksController.importAdditionalSites);
 router.post("/backlinks/sites/probe-all", BacklinksController.probeAll);
 router.put("/backlinks/sites/:id", BacklinksController.updateSite);
 router.delete("/backlinks/sites/:id", BacklinksController.deleteSite);

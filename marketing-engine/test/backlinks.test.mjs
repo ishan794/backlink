@@ -129,6 +129,24 @@ test('vault: credentials are sealed at rest and never readable without the key',
   assert.match(noKey.stderr, /BACKLINK_CREDENTIAL_KEY/);
 });
 
+test('registry: additional catalog adds missing domains without overwriting a configured site', () => {
+  ok(run(`
+    const csv = require('node:fs').readFileSync('data/backlink-additional.csv', 'utf8');
+    const original = await reg.BacklinkRegistry.create({
+      name: 'Configured Bizdata', url: 'https://bizdata.lk/',
+      login_url: 'https://bizdata.lk/login', notes: 'Operator verified rules'
+    }, 't');
+    const report = await reg.BacklinkRegistry.importCsv(csv, 't', true);
+    assert.equal(report.created, 11);
+    assert.equal(report.updated, 0);
+    assert.equal(report.skipped.length, 1);
+    const after = await reg.BacklinkRegistry.get(original.id);
+    assert.equal(after.login_url, 'https://bizdata.lk/login');
+    assert.equal(after.notes, 'Operator verified rules');
+    assert.equal((await reg.BacklinkRegistry.importCsv(csv, 't', true)).created, 0);
+  `));
+});
+
 test('registry: CSV import is idempotent and skips dead or URL-less rows', () => {
   ok(run(`
     const csv='Priority,Group,Website,Submission / contact link,Free or Paid,Backlink allowed?,DoFollow / NoFollow,How checked\\n'
@@ -566,7 +584,7 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     const fri11=new Date('2026-12-04T05:30:00Z'), fri9=new Date('2026-12-04T03:30:00Z'), sat=new Date('2026-12-05T05:30:00Z'), mon=new Date('2026-12-07T05:30:00Z');
     assert.equal(sch.colombo(fri11).dayKey,'2026-12-04');
     assert.equal((await S.tick('t',false,fri11)).note,'Schedule is off.');
-    const cfg={url:'https://x/add',fields:{'#t':'title'},submit_selector:'#go'};
+    const cfg={url:'https://x/add',no_login:true,fields:{'#t':'title'},submit_selector:'#go'};
     const ids=[];
     for (const n of ['one','two','three','four']) {
       const site=await reg.BacklinkRegistry.create({name:'Dir '+n,url:'https://'+n+'.lk/',publish_config:cfg},'t');
@@ -665,6 +683,33 @@ function directoryServer() {
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, received, base: `http://127.0.0.1:${server.address().port}` })));
 }
+
+test('scheduled posters prepare accounts and skip sites that cannot sign in', () => {
+  ok(run(`
+    const { BacklinkAccounts } = require('./dist/services/backlinks/register.js');
+    const { BacklinkSchedule } = require('./dist/services/backlinks/schedule.js');
+    const attempted = [];
+    BacklinkAccounts.ensure = async (id) => {
+      attempted.push(id);
+      return { status: id === 1 ? 'needs_human' : 'signed_in' };
+    };
+    for (const n of [1, 2]) {
+      const url = 'https://directory' + n + '.example.lk/';
+      const site = await reg.BacklinkRegistry.create({name: 'Directory ' + n, url,
+        login_url: url + 'login', publish_config: {url: url + 'new', fields: {'#url': 'url'}, file_selector: '#poster', submit_selector: '#go'}}, 't');
+      await cred.BacklinkCredentials.setForSite(site.id, {secret: {username: 'team@example.lk', password: 'fixture'}}, 't');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id, 'browser_permitted', undefined, true, 't');
+    }
+    await BacklinkSchedule.update({enabled: true, daily_posters: 1, auto_approve: false}, 't');
+    const fri = new Date('2026-12-04T05:30:00Z');
+    await BacklinkSchedule.tick('t', false, fri);
+    assert.deepEqual(attempted, [1, 2]);
+    const state = await BacklinkSchedule.status(fri);
+    assert.equal(state.today_posters[0].site_id, 2);
+    assert.equal(state.today_counts.waiting_approval, 1);
+    assert.equal((await db.queryAll('SELECT id FROM backlink_publications')).length, 0);
+  `));
+});
 
 test('end to end: 3 posters go to 3 websites, one each, only after approval; the next day picks the remaining website', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
   const fx = await directoryServer();

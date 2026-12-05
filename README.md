@@ -32,4 +32,9 @@ Set `MARKETING_API_KEY` (and `BACKLINK_ENGINE_URL` if the engine isn't on `http:
 - Automated publishing and automatic registration each need an admin's confirmation that the site's terms allow them. Content needs approval.
 - `BACKLINK_MODE=test` (the default) fills and prepares but never submits.
 
-See [docs/backlink-engine.md](docs/backlink-engine.md).
+Use **Add researched websites** in the standalone admin panel to add twelve
+additional candidates. The import preserves existing profiles. New candidates
+start with manual publishing until their account, link and posting rules are set.
+
+See the [engine guide](docs/backlink-engine.md) and the
+[VPS SEO review timer](deploy/seo-review/README.md).
