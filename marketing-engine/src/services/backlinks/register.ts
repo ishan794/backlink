@@ -3,8 +3,12 @@ import { execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
 import { BacklinkCredentials, type SiteSecret } from "./credentials.js";
 import { BacklinkNetwork } from "./network.js";
-import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
+import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, settleAfterSubmit,launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
 import { BacklinkError, isTestMode, logActivity, redact, sqlNow } from "./common.js";
+import { BacklinkMailbox } from "./mailbox.js";
+import { phoneIntl, phoneLocal } from "./publishers.js";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Registration form description for one site. `fields` maps a CSS selector to
@@ -24,7 +28,7 @@ export interface RegisterConfig {
 
 export type RegisterOutcome = "dry_run" | "registered" | "pending_verification" | "needs_human" | "blocked" | "failed" | "unclear" | "error";
 
-const PLACEHOLDERS = ["email", "username", "password", "company", "website", "full_name", "first_name", "last_name", "phone", "address", "city", "description"] as const;
+const PLACEHOLDERS = ["email", "username", "password", "company", "website", "full_name", "first_name", "last_name", "phone", "phone_local", "phone_intl", "address", "city", "district", "description"] as const;
 const EMAIL_INPUT = 'input[type="email"], input[name*="email" i], input[id*="email" i]';
 const USER_INPUT = 'input[name*="user" i]:not([type="email"]):not([type="password"]), input[id*="user" i]:not([type="email"]):not([type="password"])';
 const SUBMIT = 'button[type="submit"], input[type="submit"], button:has-text("Sign up"), button:has-text("Register"), button:has-text("Create account")';
@@ -40,7 +44,7 @@ function profile(secret: SiteSecret): Record<string, string | undefined> {
     company: x.company || "TenderHub.lk",
     website: x.website || "https://tenderhub.lk",
     full_name: x.full_name, first_name: x.first_name || x.full_name?.split(" ")[0], last_name: x.last_name || x.full_name?.split(" ").slice(1).join(" ") || undefined,
-    phone: x.phone, address: x.address, city: x.city, description: x.description,
+    phone: x.phone, phone_local: phoneLocal(x.phone), phone_intl: phoneIntl(x.phone), address: x.address, city: x.city, district: x.district, description: x.description,
   };
 }
 
@@ -142,7 +146,7 @@ export class BacklinkRegistration {
               page.waitForLoadState("domcontentloaded", { timeout: NAV_TIMEOUT }).catch(() => undefined),
               submit.click(),
             ]);
-            await page.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => undefined);
+            await settleAfterSubmit(page, cfg.success_url_pattern);
             check = await pageChallenge(page);
             const body = await page.content().catch(() => "");
             const loginCfg: LoginConfig = { success_selector: cfg.success_selector, success_url_pattern: cfg.success_url_pattern };
@@ -184,7 +188,7 @@ export class BacklinkRegistration {
   }
 }
 
-export interface AccountStep { step: "session" | "login" | "register" | "login_after_register"; outcome: string; detail: string }
+export interface AccountStep { step: "session" | "login" | "register" | "email_verification" | "login_after_register"; outcome: string; detail: string }
 
 /**
  * Get a site signed in with the least effort: reuse the saved session, else
@@ -198,6 +202,15 @@ export class BacklinkAccounts {
     const steps: AccountStep[] = [];
     const done = (status: string, next: string) => ({ site_id: siteId, domain: site.domain, status, next, steps });
     if (String(site.publishing_capability).startsWith("api:")) return done("api", "This site publishes through its official API; no browser sign-in is needed.");
+
+    // An account waiting for its verification email: finish that first, if Gmail is connected.
+    if (["pending_verification", "registration_unclear"].includes(site.account_status) && await BacklinkMailbox.forSite(siteId)) {
+      const v = await BacklinkMailbox.completeVerification(siteId, actor);
+      steps.push({ step: "email_verification", outcome: v.status, detail: v.detail });
+      if (v.status === "signed_in") return done("signed_in", "Nothing to do.");
+      if (v.status === "waiting" || v.status === "found") return done(v.status === "found" ? "verification_found" : "verification_waiting", v.detail);
+      if (v.status === "needs_human") return done("needs_human", v.detail);
+    }
 
     if (await savedState(siteId)) {
       const s = await BacklinkBrowser.checkSession(siteId);
@@ -226,6 +239,18 @@ export class BacklinkAccounts {
 
     const r = await BacklinkRegistration.register(siteId, actor);
     steps.push({ step: "register", outcome: r.outcome, detail: r.detail });
+    // The site emailed a verification link: read it from the connected Gmail (up to ~2 minutes).
+    if (r.outcome === "pending_verification" && await BacklinkMailbox.forSite(siteId)) {
+      for (let i = 0; i < 6; i++) {
+        await sleep(20_000);
+        const v = await BacklinkMailbox.completeVerification(siteId, actor);
+        if (v.status === "waiting") continue;
+        steps.push({ step: "email_verification", outcome: v.status, detail: v.detail });
+        return done(v.status, v.status === "signed_in" ? "Nothing to do." : v.detail);
+      }
+      steps.push({ step: "email_verification", outcome: "waiting", detail: "No verification email yet. Run Auto sign-in again later." });
+      return done("verification_waiting", "No verification email yet. Run Auto sign-in again later.");
+    }
     if (r.outcome === "registered" && loginUrl) {
       const l = await BacklinkBrowser.testLogin(siteId, actor);
       steps.push({ step: "login_after_register", outcome: l.outcome, detail: l.detail });

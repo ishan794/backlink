@@ -37,12 +37,12 @@ KEY=$(kubectl -n tenderhub-backlinks get secret backlink-engine-secrets -o jsonp
 curl -H "x-marketing-key: $KEY" http://127.0.0.1:14000/api/v1/backlinks/summary
 ```
 
-To reach it from your PC, open an SSH tunnel to that port-forward (`ssh -L 14000:127.0.0.1:14000 root@<vps>`). Then point the MCP server at it with `BACKLINK_ENGINE_URL=http://127.0.0.1:14000`.
+To reach it from your PC, open an SSH tunnel to that port-forward (`ssh -L 14000:127.0.0.1:14000 root@<vps>`). Then point the MCP server at it with `BACKLINK_ENGINE_URL=http://127.0.0.1:14000`. The admin panel for account emails, passwords and Gmail is at `http://127.0.0.1:14000/backlinks-admin` through the same tunnel. See docs/backlink-engine.md.
 
 ## Network rules
 
 - **Inbound:** the NetworkPolicies deny everything by default. Only pods in a namespace labelled `tenderhub.lk/role: admin-web` may call port 4000. `kubectl port-forward` still works for operators.
-- **Outbound:** the engine may reach DNS, plus ports 80 and 443 on public addresses. Private ranges and the cloud metadata address are blocked, so a hostile page loaded in Chromium can't reach other cluster services.
+- **Outbound:** the engine may reach DNS, plus ports 80, 443 and 993 (Gmail IMAP, for verification emails) on public addresses. Private ranges and the cloud metadata address are blocked, so a hostile page loaded in Chromium can't reach other cluster services.
 
 ## Notes
 

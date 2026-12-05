@@ -34,7 +34,7 @@ export interface SiteInput {
 const TEXT_FIELDS = ["name", "category", "priority", "relevance", "cost", "requirements", "notes", "accepts_lk", "account_status", "backlink_availability", "link_rel_evidence"] as const;
 const ACCOUNT_STATUSES = ["none", "registered", "pending_verification", "registration_unclear", "active", "suspended", "closed"];
 /** Tables holding rows for one site, children before parents. */
-export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials"] as const;
+export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials", "backlink_schedule_runs"] as const;
 const LINK_RELS = ["unknown", "dofollow", "nofollow", "none"];
 
 export class BacklinkRegistry {
@@ -156,7 +156,7 @@ export class BacklinkRegistry {
    * Import the researched opportunity sheet. Existing domains are updated, not
    * duplicated. Rows without a usable URL are reported back, never invented.
    */
-  static async importCsv(csv: string, actor: string) {
+  static async importCsv(csv: string, actor: string, skipExisting = false) {
     const rows = parseCsv(csv);
     if (rows.length < 2) throw new BacklinkError("CSV has no data rows.");
     const header = rows[0].map((h) => h.trim().toLowerCase());
@@ -190,7 +190,9 @@ export class BacklinkRegistry {
       try {
         const domain = domainOf(rawUrl);
         const existing = await queryOne<{ id: number }>("SELECT id FROM backlink_sites WHERE domain = ?", [domain]);
-        if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
+        if (existing && skipExisting) {
+          result.skipped.push({ row: r + 1, reason: "Domain already exists" });
+        } else if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
         else { await this.create(input, actor); result.created++; }
       } catch (e) {
         result.skipped.push({ row: r + 1, reason: (e as Error).message });

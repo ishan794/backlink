@@ -6,7 +6,7 @@ import { BacklinkContent, ContentRules } from "./content.js";
 import { BacklinkNetwork } from "./network.js";
 import { BacklinkBrowser } from "./browser.js";
 import { BacklinkMonitor } from "./monitor.js";
-import { publisherFor, PublishError } from "./publishers.js";
+import { publisherFor, PublishError, oneListing } from "./publishers.js";
 import { BacklinkError, fromSql, logActivity, redact, sqlNow, sqlTime } from "./common.js";
 
 const MAX_ATTEMPTS = 3;
@@ -51,8 +51,22 @@ export async function finalVerification(site: any, content: any, mode: "test" | 
   const secret = await BacklinkCredentials.resolve(site.id).catch((e) => { add("credentials", false, (e as Error).message); return null; });
   if (!secret && checks.some((c) => c.name === "credentials")) return checks;
   if (site.automation_policy === "browser_permitted") {
-    const session = await BacklinkBrowser.checkSession(site.id);
-    if (!add("authenticated", session.valid, session.reason)) return checks;
+    const formCfg = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
+    if (formCfg?.creates_account || formCfg?.no_login) {
+      // The listing form signs the account up itself, or is a public form, so
+      // no earlier session is expected.
+      if (formCfg.creates_account && !add("account", !!secret?.password, secret?.password ? "The listing form creates the account with this site's credential." : "The site's credential has no password.")) return checks;
+    } else {
+      const session = await BacklinkBrowser.checkSession(site.id);
+      if (!add("authenticated", session.valid, session.reason)) return checks;
+    }
+    // One listing per business per directory, unless the mapping says the site
+    // takes several posts (one_listing: false): any earlier live submission
+    // blocks another, so the business is never listed twice.
+    if (oneListing(formCfg)) {
+      const prior = await queryOne<any>("SELECT id, status FROM backlink_publications WHERE site_id = ? AND content_id != ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW')", [site.id, content.id]);
+      if (!add("no_existing_listing", !prior, prior ? `A listing was already submitted here (publication #${prior.id}, ${prior.status}).` : "No earlier live listing on this site.")) return checks;
+    }
   }
   try {
     const notes = await publisher.preflight({ site, content, secret, mode });
@@ -116,6 +130,20 @@ export class BacklinkWorker {
       [sqlNow(), publicationId]);
     if (!res.changes) throw new BacklinkError("Only failed publications can be retried. Ambiguous submissions must be checked on the site and resolved by recording the URL.", 409);
     await logActivity("backlink_publication", publicationId, "PUBLICATION_REQUEUED", actor);
+  }
+
+  /**
+   * Staff checked the site and the submission was not saved (e.g. the site's
+   * error page): mark it failed so it can be fixed and retried. Never guesses.
+   */
+  static async markNotListed(publicationId: number, reason: string, actor: string) {
+    const note = String(reason || "").trim().slice(0, 500);
+    if (note.length < 5) throw new BacklinkError("Say what was checked on the site (reason).");
+    const res = await execute(
+      "UPDATE backlink_publications SET status = 'FAILED', last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('SUBMITTED_PENDING_REVIEW','NEEDS_REVIEW') AND live_url IS NULL",
+      [`Not listed (checked by ${actor}): ${note}`, publicationId]);
+    if (!res.changes) throw new BacklinkError("Only submitted or needs-review publications without a live URL can be marked not listed.", 409);
+    await logActivity("backlink_publication", publicationId, "PUBLICATION_NOT_LISTED", actor, { reason: note });
   }
 
   private static running = false;

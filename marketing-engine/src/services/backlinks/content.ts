@@ -1,9 +1,11 @@
+import fs from "fs";
 import { createHash } from "crypto";
 import { queryAll, queryOne, execute } from "../../db/database.js";
 import { getAIProvider } from "../ai-service.js";
 import { enforceTenderHubBranding, sanitizeMarketingText } from "../marketing-brand.js";
 import { PosterGenerator } from "../poster-generator.js";
 import { BacklinkRegistry } from "./registry.js";
+import { saveAdPoster, AD_POSTER_FORMATS, type AdPosterFormat } from "./ad-poster.js";
 import { BacklinkError, logActivity, sqlNow } from "./common.js";
 
 export type ContentKind = "tender_promo" | "company_profile" | "tender_roundup";
@@ -16,6 +18,8 @@ export interface ContentRules {
   format?: "plain" | "markdown";
   /** e.g. "listing" sites want a company profile, "article" sites a roundup. */
   preferred_kind?: ContentKind;
+  /** Ad poster shape for this site: portrait (default), square or landscape. */
+  poster_format?: AdPosterFormat;
 }
 
 const SITE_ROOT = "https://tenderhub.lk";
@@ -190,7 +194,7 @@ export class BacklinkContent {
    * template + logo). Near-duplicates of content already prepared for any
    * other site are rejected.
    */
-  static async generate(siteId: number, opts: { kind?: ContentKind; tenderId?: number; withPoster?: boolean }, actor: string) {
+  static async generate(siteId: number, opts: { kind?: ContentKind; tenderId?: number; withPoster?: boolean; posterPath?: string }, actor: string) {
     const site = await BacklinkRegistry.get(siteId);
     if (!site.enabled) throw new BacklinkError("This site is disabled.");
     if (site.backlink_availability === "no" && opts.kind !== "company_profile") {
@@ -259,9 +263,17 @@ export class BacklinkContent {
       throw new BacklinkError("Identical content already exists for this site.", 409);
     }
 
-    let poster: { posterId: number; filePath: string } | null = null;
+    let poster: { posterId: number | null; filePath: string } | null = null;
     if (opts.withPoster !== false && tender) {
       poster = await PosterGenerator.generatePoster({ tenderId: tender.id });
+    } else if (opts.withPoster !== false && opts.posterPath && fs.existsSync(opts.posterPath)) {
+      // A poster already made for this site by the daily batch.
+      poster = { posterId: null, filePath: opts.posterPath };
+    } else if (opts.withPoster !== false) {
+      // Company profile / roundup: the tenderhub.lk-style ad poster. The variant
+      // follows the site, so neighbouring sites get different posters.
+      const format = rules.poster_format && rules.poster_format in AD_POSTER_FORMATS ? rules.poster_format : "portrait";
+      poster = { posterId: null, filePath: await saveAdPoster(siteId, { variant: siteId, format, activeTenders: (await liveFacts()).active }) };
     }
 
     const status = site.requires_approval ? "PENDING_APPROVAL" : "APPROVED";

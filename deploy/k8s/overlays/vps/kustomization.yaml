@@ -10,7 +10,7 @@ resources:
 images:
   - name: ghcr.io/ishan794/tenderhub-backlinks
     newName: docker.io/library/tenderhub-backlinks
-    newTag: 1.0.1
+    newTag: 1.0.15
 patches:
   - target: { kind: Deployment, name: backlink-engine }
     patch: |-
@@ -23,6 +23,13 @@ patches:
       - op: replace
         path: /data/BACKLINK_EXPECTED_EGRESS_IP
         value: 51.79.164.56
+  # Live: approved posts are really submitted (staff decision, 2026-12-04).
+  # Only sites marked browser_permitted after a terms check are posted to.
+  - target: { kind: ConfigMap, name: backlink-engine-config }
+    patch: |-
+      - op: replace
+        path: /data/BACKLINK_MODE
+        value: live
   - target: { kind: PersistentVolumeClaim, name: backlink-engine-storage }
     patch: |-
       - op: replace

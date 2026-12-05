@@ -8,7 +8,7 @@ spec:
   policyTypes: [Ingress, Egress]
 ---
 # 2) Engine: accept traffic only from the admin web app's namespace, and reach
-#    only DNS and public websites on 80/443. Private ranges and the cloud
+#    only DNS, public websites on 80/443 and IMAPS (993) for Gmail. Private ranges and the cloud
 #    metadata endpoint are blocked, so a hostile page loaded by Chromium cannot
 #    reach other cluster services or steal node credentials.
 apiVersion: networking.k8s.io/v1
@@ -52,3 +52,4 @@ spec:
       ports:
         - { port: 443, protocol: TCP }
         - { port: 80, protocol: TCP }
+        - { port: 993, protocol: TCP }   # IMAPS: Gmail verification emails
