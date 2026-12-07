@@ -560,15 +560,23 @@
   });
 
 
-  let bulkTimer=null, bulkSelected=null, bulkChoosing=false, bulkActive=false;
+  let bulkTimer=null, bulkSelected=null, bulkCandidates=[], bulkChoosing=false, bulkActive=false;
+  function bulkConfigured(c){return c.automated && (c.automation_policy==="api" || c.has_form_mapping) && c.verdict!=="blocked";}
+  function bulkReady(c){return bulkConfigured(c) && !c.has_live_submission;}
+  function selectBulkDefault(){bulkSelected=new Set(($("#bulk-task").value==="publish"?bulkCandidates.filter(bulkReady):bulkCandidates).slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);}
   function selectedBulkCount(){const n=bulkSelected?.size||0;$("#bulk-selected-count").textContent=n+" websites selected";$("#bulk-start").disabled=!n||bulkActive;}
   function renderBulkPicker(candidates){
     const ordered=[...candidates].sort((a,b)=>a.id-b.id);
-    if(bulkSelected===null)bulkSelected=new Set(ordered.slice(0,54).map(c=>c.site_id));
+    bulkCandidates=ordered;
+    if(bulkSelected===null)bulkSelected=new Set(($("#bulk-task").value==="publish"?ordered.filter(bulkReady):ordered).slice(0,100).map(c=>c.site_id));
     const known=new Set(ordered.map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>known.has(id)));
+    const ready=ordered.filter(bulkReady).length,already=ordered.filter(c=>bulkConfigured(c)&&c.has_live_submission).length;
+    $("#bulk-guidance").textContent=$("#bulk-task").value==="publish"
+      ?`${ready} of ${ordered.length} candidates can be queued for a new live submission. ${already} configured sites already have a live submission. The others require setup or a person; selecting them records the blocker but cannot publish them.`
+      :`Checking ${ordered.length} candidates reads site rules and forms. It does not submit a listing.`;
     $("#bulk-sites").replaceChildren(...ordered.map(c=>el("label",{class:"bulk-choice"},
       el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);selectedBulkCount();}}),
-      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+(c.automated?"Publishing configured":c.verdict||"Waiting for check"))))));
+      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+(c.has_live_submission?"Already submitted":bulkReady(c)?"Publisher configured":c.verdict_reason||c.verdict||"Site check needed"))))));
     selectedBulkCount();
   }
   function bulkSteps(item,checkOnly){
@@ -593,10 +601,12 @@
       el("td",{},item.site_name||item.domain,el("span",{class:"sub"},item.domain)),
       el("td",{},bulkSteps(item,d.run.action==="check_only")),
       el("td",{},pill(item.status),el("span",{class:"sub"},item.reason||"Waiting for the engine"),item.publication_status?el("span",{class:"sub"},item.publication_status):null,item.content_id?el("a",{href:"#posts"},"View post #"+item.content_id):null),
-      el("td",{},item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):"Not public yet"))));
+      el("td",{},item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):item.publication_id?"Not public yet":"No submission"))));
     if(d.active||d.items.some(i=>i.publication_status==="SUBMITTED_PENDING_REVIEW"))bulkTimer=setTimeout(()=>void loadBulk().catch(()=>{}),d.active?4000:30000);
   }
-  $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-sites").querySelectorAll("input").forEach(input=>{input.checked=true;bulkSelected.add(Number(input.value));});selectedBulkCount();});
+  $("#bulk-task").addEventListener("change",selectBulkDefault);
+  $("#bulk-select-ready").addEventListener("click",()=>{bulkSelected=new Set(bulkCandidates.filter(bulkReady).slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);});
+  $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-task").value="check_only";bulkSelected=new Set(bulkCandidates.slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);});
   $("#bulk-select-none").addEventListener("click",()=>{bulkSelected.clear();$("#bulk-sites").querySelectorAll("input").forEach(input=>input.checked=false);selectedBulkCount();});
   $("#bulk-new").addEventListener("click",()=>{bulkChoosing=true;$("#bulk-select").hidden=false;$("#bulk-progress").hidden=true;selectedBulkCount();});
   $("#bulk-start").addEventListener("click",e=>run("Start selected automation",async()=>{

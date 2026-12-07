@@ -212,9 +212,10 @@ export async function discoveryStatus() {
   await execute(`INSERT OR IGNORE INTO backlink_discovery_candidates (site_id, stage, created_at)
     SELECT id, 'added', created_at FROM backlink_sites WHERE notes LIKE '%Free-site candidate%'`);
   const runs = await queryAll("SELECT id, actor, status, scanned, matched, already_known, added, error, started_at, finished_at FROM backlink_discovery_runs ORDER BY id DESC LIMIT 10");
-  const candidates = (await queryAll<any>(`SELECT c.*, s.name, s.domain, s.url, s.automation_policy, s.publish_config_json IS NOT NULL AND s.publish_config_json != '' AS has_form_mapping
+  const candidates = (await queryAll<any>(`SELECT c.*, s.name, s.domain, s.url, s.automation_policy, s.publish_config_json IS NOT NULL AND s.publish_config_json != '' AS has_form_mapping,
+    EXISTS(SELECT 1 FROM backlink_publications p WHERE p.site_id=s.id AND p.mode='live' AND p.status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW')) AS has_live_submission
     FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id = c.site_id ORDER BY c.id DESC LIMIT 60`))
-    .map((c) => ({ ...c, terms_flags: c.terms_flags ? JSON.parse(c.terms_flags) : [], has_form_mapping: !!c.has_form_mapping,
+    .map((c) => ({ ...c, terms_flags: c.terms_flags ? JSON.parse(c.terms_flags) : [], has_form_mapping: !!c.has_form_mapping, has_live_submission: !!c.has_live_submission,
       automated: c.automation_policy && c.automation_policy !== "manual" }));
   const count = (v: string) => candidates.filter((c) => c.verdict === v).length;
   return {
