@@ -5,7 +5,10 @@ import { CONFIG } from "../../config/env.js";
 import type { SiteSecret } from "./credentials.js";
 import { httpOptions } from "./network.js";
 import { launchBrowser, newSiteContext, pageChallenge, settleAfterSubmit } from "./browser.js";
+import type { Page } from "playwright-core";
 import { BacklinkError } from "./common.js";
+import { findTenderHubLinks } from "./monitor.js";
+import { classifyResponse } from "./probe.js";
 
 export interface PublishContext {
   site: any;
@@ -122,10 +125,158 @@ const hashnode: Publisher = {
   },
 };
 
+const CURLSHIP_ORIGIN = "https://curlship.com";
+
+function tenderHubUrl(value: unknown): URL | null {
+  if (typeof value !== "string") return null;
+  try {
+    const target = new URL(value);
+    return ["tenderhub.lk", "www.tenderhub.lk"].includes(target.hostname) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTenderHubHome(value: unknown) {
+  const target = tenderHubUrl(value);
+  return target?.protocol === "https:" && !target.username && !target.password && !target.port && target.pathname === "/";
+}
+
+function curlShipPayload({ site, content }: PublishContext) {
+  let cfg;
+  try {
+    cfg = JSON.parse(site.publish_config_json || "null");
+  } catch {
+    throw new PublishError("CurlShip publication configuration is invalid.");
+  }
+  const email = typeof cfg?.contact_email === "string" ? cfg.contact_email.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    throw new PublishError("Set publish_config.contact_email to the public TenderHub business contact for CurlShip.");
+  }
+  if (!isTenderHubHome(content.target_url)) {
+    throw new PublishError("CurlShip only accepts the TenderHub homepage for this listing.");
+  }
+  // CurlShip extracts the public metadata and adds its own referral tag.
+  return { url: "https://tenderhub.lk/", email };
+}
+
+function curlShipChallenge(res: { status: number; headers: any; data: unknown }, submitted = false) {
+  const check = classifyResponse({
+    status: res.status,
+    headers: res.headers || {},
+    body: typeof res.data === "string" ? res.data : "",
+  });
+  if (check.challenge !== "none") {
+    throw new PublishError("CurlShip returned a security check. Check the site before proceeding.", false, submitted, true);
+  }
+}
+
+// Official API. Omit the tier entirely so this publisher cannot request a paid listing.
+const curlship: Publisher = {
+  name: "curlship",
+  async preflight(ctx) {
+    curlShipPayload(ctx);
+    let res;
+    try {
+      res = await axios.get(`${CURLSHIP_ORIGIN}/api/listings`, httpOptions({
+        maxRedirects: 0, responseType: "json", transformResponse: undefined,
+        headers: { Accept: "application/json" }, params: { q: "tenderhub.lk" },
+      }));
+    } catch {
+      throw new PublishError("CurlShip listing lookup did not answer.");
+    }
+    curlShipChallenge(res);
+    if (res.status !== 200 || res.data?.ok !== true || !Array.isArray(res.data?.listings)) {
+      throw new PublishError(`CurlShip listing lookup could not be verified (HTTP ${res.status}).`);
+    }
+    if (res.data.listings.some((listing: { url?: unknown } | null) => tenderHubUrl(listing?.url))) {
+      throw new PublishError("A TenderHub listing already exists on CurlShip. Check the existing listing before submitting.");
+    }
+    return ["Free CurlShip API available. No TenderHub listing found."];
+  },
+  async publish(ctx) {
+    const payload = curlShipPayload(ctx);
+    if (ctx.mode === "test") {
+      const file = artifactFile(ctx.site.id, "curlship-payload.json");
+      fs.writeFileSync(file, JSON.stringify({ ...payload, email: "[redacted]" }, null, 2));
+      return { status: "DRY_RUN", artifactPath: file, detail: "Test mode: free CurlShip payload prepared." };
+    }
+    if (CONFIG.BACKLINK_MODE !== "live") throw new PublishError("Live publishing is disabled.");
+
+    let res;
+    try {
+      res = await axios.post(`${CURLSHIP_ORIGIN}/api/submit`, payload, httpOptions({
+        maxRedirects: 0, responseType: "json", transformResponse: undefined,
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+      }));
+    } catch {
+      throw new PublishError("CurlShip did not confirm the submission. Check the site before retrying.", false, true);
+    }
+    curlShipChallenge(res, true);
+    if (res.status === 200 || res.status === 409) {
+      throw new PublishError("CurlShip did not create a new listing. Check the existing listing before retrying.", false, false, true);
+    }
+    if (res.status !== 201) {
+      const ambiguous = res.status < 400 || res.status >= 500;
+      throw new PublishError(`CurlShip submission returned HTTP ${res.status}.`, false, ambiguous);
+    }
+    const listing = res.data?.listing;
+    const id = listing?.id;
+    if (res.data?.ok !== true || !Number.isSafeInteger(id) || id <= 0
+      || listing.tier !== "free" || !isTenderHubHome(listing.url)) {
+      throw new PublishError("CurlShip returned an unrecognised listing receipt. Check the site before retrying.", false, true);
+    }
+
+    // Use the documented URL from the validated ID. Never visit a URL supplied in the receipt.
+    const liveUrl = `${CURLSHIP_ORIGIN}/l/${id}`;
+    let verified = false;
+    try {
+      const page = await axios.get(liveUrl, httpOptions({ maxRedirects: 0 }));
+      curlShipChallenge(page, true);
+      verified = page.status === 200 && findTenderHubLinks(String(page.data), liveUrl).some(link => isTenderHubHome(link.href));
+    } catch (error) {
+      if (error instanceof PublishError) throw error;
+    }
+    if (!verified) {
+      throw new PublishError("CurlShip accepted the listing, but the public TenderHub link could not be verified. Check the site before retrying.", false, true);
+    }
+    return { status: "PUBLISHED", liveUrl, externalId: String(id), detail: "Published and verified through the free CurlShip listing path." };
+  },
+};
+
 // ---------------------------------------------------------------------------
 // Browser form — only for sites an admin marked "browser_permitted" after
 // confirming the terms allow it. Config-driven, uses the saved session.
 // ---------------------------------------------------------------------------
+const REFUSAL_TEXT = /(please|kindly) (fix|correct|check|complete) (the )?(highlighted|following|errors?|fields?|form)[^.!]{0,80}|highlighted fields?|fix the (errors?|fields?)|this field is required|(field|fields) (is|are) required/i;
+
+/** Free plans only: detects a payment step (card fields, checkout pages, payment widgets). Nothing is ever paid. */
+const PAY_URL = /checkout|\/pay(ment)?s?\b|billing|stripe\.com|paypal\.com|paddle\.com|lemonsqueezy|gumroad\.com\/checkout/i;
+async function paymentStep(page: Page): Promise<string | null> {
+  if (PAY_URL.test(page.url())) return `payment page (${new URL(page.url()).hostname})`;
+  const card = await page.locator('input[autocomplete^="cc-"], input[name*="card" i], input[name*="cvc" i], input[name*="cvv" i]').first().isVisible().catch(() => false);
+  if (card) return "card payment fields";
+  const widget = await page.locator('iframe[src*="stripe"], iframe[src*="paypal"], iframe[src*="paddle"], iframe[src*="checkout"]').first().isVisible().catch(() => false);
+  return widget ? "payment widget" : null;
+}
+
+/**
+ * After a submit: did the site refuse the form? True when the mapping's
+ * failure_selector is visible, or the submit button is still on the page next
+ * to a visible validation message. Sites that keep their form after success
+ * show no such message, so a plain reset form is not treated as a refusal.
+ */
+async function formRefusal(page: Page, cfg: FormConfig): Promise<string | null> {
+  if (cfg.failure_selector) {
+    const el = page.locator(cfg.failure_selector).first();
+    if (await el.isVisible().catch(() => false)) return ((await el.innerText().catch(() => "")) || "error message shown").replace(/\s+/g, " ").trim().slice(0, 160);
+  }
+  if (!await page.locator(cfg.submit_selector).first().isVisible().catch(() => false)) return null;
+  const text = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ");
+  const m = text.match(REFUSAL_TEXT);
+  return m ? m[0].trim().slice(0, 160) : null;
+}
+
 export interface FormConfig {
   url: string;
   /** CSS selector → content field ("title" | "description" | "url" | "keywords" | "anchor" | "body") or "=literal". */
@@ -133,6 +284,8 @@ export interface FormConfig {
   file_selector?: string;
   submit_selector: string;
   success_selector?: string;
+  /** Selector of the site's validation-error message; visible after submit = the form was refused. */
+  failure_selector?: string;
   /** Regex the page URL matches after a successful submit (waited for up to ~25 s). */
   success_url_pattern?: string;
   /** Selector of an element whose href is the new listing URL. */
@@ -154,6 +307,21 @@ export interface FormConfig {
 /** One listing per business per directory unless the mapping explicitly allows several posts. */
 export function oneListing(cfg: Partial<FormConfig> | null | undefined) {
   return cfg?.one_listing !== false;
+}
+
+export function requiresSiteCredential(site: any): boolean {
+  if (site.automation_policy === "api") return site.publishing_capability !== "api:curlship";
+  if (site.automation_policy !== "browser_permitted") return false;
+  const cfg: Partial<FormConfig> | null = JSON.parse(site.publish_config_json || "null");
+  if (!cfg?.no_login || cfg.creates_account) return true;
+  const values = Object.values(cfg.fields || {});
+  const typeSteps = Array.isArray(cfg.steps) ? cfg.steps.filter(step => step?.action === "type").map(step => step.value) : [];
+  return [...values, ...typeSteps].some(value => typeof value === "string" && /^(?:account|profile)\./.test(value));
+}
+
+export function allowsOnlyOneListing(site: any): boolean {
+  if (site.automation_policy === "api") return site.publishing_capability === "api:curlship";
+  return site.automation_policy === "browser_permitted" && oneListing(JSON.parse(site.publish_config_json || "null"));
 }
 
 /**
@@ -270,6 +438,8 @@ const browserForm: Publisher = {
       }
       const before = await pageChallenge(page);
       if (before.challenge !== "none") throw new PublishError(`Security check on submit: ${before.reason}`, false, false, true);
+      const payBefore = await paymentStep(page);
+      if (payBefore) throw new PublishError(`The form asks for payment (${payBefore}). Only free plans are used, so nothing was submitted or paid.`, false);
       // Watch the page's own response to the submit: a site that answers with an
       // error page (e.g. HTTP 500) did not save the listing.
       const navigation = page.waitForNavigation({ timeout: 20_000 }).catch(() => null);
@@ -285,6 +455,13 @@ const browserForm: Publisher = {
       const file = artifactFile(site.id, "form-submitted.png");
       await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
       if (after.challenge !== "none") throw new PublishError(`A security check appeared after submitting; the submission state is unknown. ${after.reason}`, false, true, true);
+      const payAfter = await paymentStep(page);
+      if (payAfter) throw new PublishError(`After submitting, the site asked for payment (${payAfter}). Only free plans are used: nothing was paid, and the listing is not counted as submitted. Check the screenshot (${path.basename(file)}).`, false, true);
+      // The site refused the form (validation errors): nothing was saved.
+      const refusal = await formRefusal(page, cfg);
+      if (refusal) {
+        throw new PublishError(`The site refused the form: ${refusal}. Nothing was submitted; fix the mapping or content (see ${path.basename(file)}).`, false);
+      }
       if (cfg.success_selector && !await page.locator(cfg.success_selector).first().isVisible().catch(() => false)) {
         throw new PublishError("Submitted, but the success message was not found. Check the site before retrying.", false, true);
       }
@@ -307,6 +484,7 @@ export function publisherFor(site: any): Publisher | null {
     const name = String(site.publishing_capability || "").replace(/^api:/, "");
     if (name === "devto") return devto;
     if (name === "hashnode") return hashnode;
+    if (name === "curlship" && site.domain === "curlship.com") return curlship;
     throw new BacklinkError(`Unknown API publisher "${name}".`, 500);
   }
   if (site.automation_policy === "browser_permitted") return browserForm;

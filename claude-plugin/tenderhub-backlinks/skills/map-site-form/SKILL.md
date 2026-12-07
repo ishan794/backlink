@@ -19,9 +19,10 @@ description: Map a backlink website's listing / free-ad form so the TenderHub en
    - **Images:** image inputs go in `file_selector` (the poster is uploaded there).
    - **Sign-up in the form:** set `creates_account: true` when the form also creates the account.
    - **Content limits:** set them from the form (`max_description`, `format: "plain"`) and choose `poster_format`: landscape for cover photos, square for logos and ad images.
-4. Test it:
+4. Ask staff to confirm the site allows browser automation and enable it in the admin panel. The test worker uses the same permission and content approval gates as the live worker.
+5. Test it:
    1. `backlinks_generate_content` for the site. A person approves it in the panel.
    2. `backlinks_queue_test_publish`, then `backlinks_run_worker`.
    3. `backlinks_view_run_screenshot`.
    4. Fix any field that is empty or wrong, and repeat.
-5. When the screenshot is right, tell the user the site is ready. They click "Allow publishing" in the admin panel after checking the site's terms, and the weekly schedule will then include it.
+6. Report the dry-run result and whether the site's configuration is ready for the schedule.

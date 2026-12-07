@@ -1,7 +1,14 @@
 {
   "name": "tenderhub-backlinks",
-  "version": "1.1.2",
-  "description": "TenderHub backlink engine for Claude: weekly free ad schedule (link + description + TenderHub poster), site form mapping, test runs with screenshots, account sign-in and Gmail verification. Talks to the engine on the TenderHub VPS over SSH.",
-  "author": { "name": "TenderHub" },
-  "keywords": ["backlinks", "seo", "ads", "tenderhub"]
+  "version": "1.4.2",
+  "description": "TenderHub backlink engine for Claude: daily free ad batch (free plans only, never paid) (3 posters to 3 sites each weekday), free-site finder (catalog → rules → auto-check → verdict, shown on the dashboard) and vetting with a find-free-sites workflow (link + description + TenderHub poster), published poster links by site (Excel export on the dashboard), site form mapping, test runs with screenshots, account sign-in and Gmail verification. Talks to the engine on the TenderHub VPS over SSH.",
+  "author": {
+    "name": "TenderHub"
+  },
+  "keywords": [
+    "backlinks",
+    "seo",
+    "ads",
+    "tenderhub"
+  ]
 }

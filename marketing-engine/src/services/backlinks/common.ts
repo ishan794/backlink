@@ -90,3 +90,14 @@ export function normalizeUrl(url: string): string {
 }
 
 export const isTestMode = () => CONFIG.BACKLINK_MODE !== "live";
+
+/**
+ * Free plans only: true when a site's recorded cost shows no free option at all
+ * (e.g. "Paid", "Paid submissions only", "Likely Paid ..."). Such sites never get posters.
+ */
+export function isPaidOnly(cost: string | null | undefined): boolean {
+  const v = String(cost || "").toLowerCase();
+  if (!v.trim()) return false;
+  if (/\bfree\b|lkr\s?0\b|\$\s?0\b|no fee/.test(v)) return false;
+  return /\bpaid\b|\bfee\b|usd|\$|lkr|pricing|price|membership|checkout/.test(v);
+}

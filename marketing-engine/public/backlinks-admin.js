@@ -7,6 +7,8 @@
   const $ = (s) => document.querySelector(s);
   const KEY = "tenderhub-backlinks-key";
   let sites = [];
+  // Last loaded data, used for the overview stat cards.
+  let summaryData = null, scheduleData = null, publications = null;
 
   function el(tag, attrs = {}, ...kids) {
     const n = document.createElement(tag);
@@ -37,6 +39,15 @@
   function result(label, data, bad = false) {
     const text = typeof data === "string" ? data : summarise(data);
     $("#results").prepend(el("li", {}, el("span", { class: "when" }, new Date().toLocaleTimeString()), el("strong", { class: bad ? "error" : "" }, label), " — ", text));
+    toast(label, text, bad);
+  }
+  let toastTimer = null;
+  function toast(label, text, bad) {
+    const t = $("#toast");
+    t.className = `toast${bad ? " bad" : ""}`;
+    t.replaceChildren(el("strong", { class: bad ? "error" : "" }, label), " — ", String(text).slice(0, 300));
+    t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 9000 : 5000);
   }
   function summarise(d) {
     if (!d || typeof d !== "object") return String(d);
@@ -54,14 +65,27 @@
     finally { if (button) button.disabled = false; }
   }
 
+  function setLocked(locked) {
+    if (locked) document.querySelector("#verification-dialog")?.close();
+    document.body.classList.toggle("locked", locked);
+    $("#app").hidden = locked; $("#lock").hidden = locked; $("#unlock").hidden = !locked;
+    if (locked) $("#mode-ind").hidden = true;
+  }
   function lock(message) {
     sessionStorage.removeItem(KEY);
-    $("#app").hidden = true; $("#lock").hidden = true; $("#unlock").hidden = false; $("#status").replaceChildren();
+    setLocked(true); $("#status").replaceChildren();
+    summaryData = scheduleData = publications = null; sites = [];
     $("#unlock-error").textContent = message || "";
   }
 
   async function loadStatus() {
     const s = await api("GET", "/summary");
+    summaryData = s;
+    const mode = $("#mode-ind");
+    mode.textContent = s.mode === "live" ? "● Live" : "● Test";
+    mode.className = `mode-ind${s.mode === "live" ? " live" : ""}`;
+    mode.title = s.mode === "live" ? "LIVE publishing: approved ads are really submitted" : "Test mode: forms are filled, nothing is submitted";
+    mode.hidden = false;
     $("#status").replaceChildren(
       pill(s.mode === "live" ? "LIVE publishing" : "TEST mode — nothing submitted", s.mode === "live" ? "bad" : "warn"),
       pill(s.credential_key_configured ? "vault ready" : "vault key missing", s.credential_key_configured ? "ok" : "bad"),
@@ -99,6 +123,8 @@
       el("td", { class: "actions" },
         el("button", { class: "small ghost", onclick: () => openCred(s) }, "Credential"),
         el("button", { class: "small ghost", onclick: () => openReg(s) }, "Registration"),
+        el("button", { class: "small ghost", onclick: act("Chromium check", "POST", `/sites/${s.id}/verification/check`) }, "Chromium check"),
+        el("button", { class: "small", onclick: e => openVerification(s,e.target) }, "Verify in browser"),
         el("button", { class: "small ghost", onclick: act("probe", "POST", `/sites/${s.id}/probe`) }, "Probe"),
         el("button", { class: "small ghost", onclick: act("make post", "POST", `/sites/${s.id}/generate`, { kind: "company_profile" }) }, "Make post"),
         s.automation_policy === "browser_permitted" || s.automation_policy === "api"
@@ -124,7 +150,9 @@
   async function loadSites() { sites = await api("GET", "/sites"); renderSites(); }
   async function loadActivity() {
     const rows = await api("GET", "/activity?limit=40");
-    $("#activity").replaceChildren(...rows.map((a) => el("li", {}, el("span", { class: "when" }, when(a.created_at)), el("strong", {}, a.action), ` ${a.entity_type} #${a.entity_id} · ${a.actor}`)));
+    const item = (a) => el("li", {}, el("span", { class: "when" }, when(a.created_at)), el("strong", {}, a.action), ` ${a.entity_type} #${a.entity_id} · ${a.actor}`);
+    $("#activity").replaceChildren(...rows.map(item));
+    $("#ov-activity").replaceChildren(...rows.slice(0, 8).map(item));
   }
   // Images need the key header, so they are fetched and shown as blob URLs.
   async function image(path) {
@@ -138,7 +166,8 @@
     return "rendered";
   }, e.target));
   async function loadPosts() {
-    const rows = await api("GET", "/content");
+    const [rows, submitted] = await Promise.all([api("GET", "/content"), api("GET", "/publications")]);
+    if (!rows.length) { $("#posts").replaceChildren(el("tr", {}, el("td", { colspan: "4", class: "muted" }, "No posts yet."))); return; }
     $("#posts").replaceChildren(...rows.slice(0, 60).map((c) => {
       const act = (label, method, path, body) => (e) => run(`${c.domain}: ${label}`, () => api(method, path, body), e.target).then(refresh);
       const viewPoster = (e) => run(`${c.domain}: poster`, async () => {
@@ -146,6 +175,12 @@
         $("#poster-img").scrollIntoView({ block: "center" });
         return "shown in the Ad poster card";
       }, e.target);
+      const sent = submitted.find(p => p.site_id === c.site_id && p.mode === "live" && ["PUBLISHED", "SUBMITTED_PENDING_REVIEW", "NEEDS_REVIEW", "PUBLISHING", "QUEUED", "RETRY"].includes(p.status));
+      const publishLive = e => run(c.domain + ": publish live", async () => {
+        const queued = await api("POST", "/content/" + c.id + "/publish", { mode: "live" });
+        if (queued.status === "QUEUED") await api("POST", "/worker/run", { limit: 5 });
+        return "Live publication requested. See the submission status below.";
+      }, e.target).then(refresh);
       const desc = c.description.length > 220 ? `${c.description.slice(0, 220)}…` : c.description;
       return el("tr", {},
         el("td", {}, c.site_name, el("span", { class: "sub" }, c.domain)),
@@ -154,12 +189,13 @@
         el("td", {}, el("div", { class: "actions" },
           c.poster_path ? el("button", { class: "small ghost", onclick: viewPoster }, "Poster") : null,
           c.status === "PENDING_APPROVAL" ? el("button", { class: "small ghost", onclick: act("approve", "POST", `/content/${c.id}/approve`) }, "Approve") : null,
-          c.status === "APPROVED" ? el("button", { class: "small ghost", onclick: act("queue test run", "POST", `/content/${c.id}/publish`, { mode: "test" }) }, "Queue test run") : null)));
+          c.status === "APPROVED" ? sent ? pill(sent.status) : el("button", { class: "small ghost", onclick: publishLive }, "Publish live") : null)));
     }));
   }
   // ---- daily posters ----
   async function loadSchedule() {
     const s = await api("GET", "/schedule");
+    scheduleData = s;
     const f = $("#schedule-form");
     f.enabled.checked = s.enabled; f.auto_approve.checked = s.auto_approve;
     f.daily_posters.value = s.daily_posters; f.per_site_weekly_limit.value = s.per_site_weekly_limit; f.slot_hour.value = s.slot_hour;
@@ -167,10 +203,12 @@
     const t = s.today_counts;
     $("#schedule-state").textContent = `${s.enabled ? "On" : "Off"} · ${s.mode} mode · today ${s.today}${s.posting_day ? "" : " (not a posting day)"}: ${t.posters_generated} poster(s), ${t.websites_selected} website(s)`
       + ` · ${t.websites_remaining} eligible website(s) left · next ${s.next_run_at ? when(s.next_run_at) : "—"} · ${s.designs_left} unused designs${s.last_result ? ` · last: ${s.last_result}` : ""}`;
-    $("#schedule-runs").replaceChildren(...(s.today_posters.length ? s.today_posters.map((r) => el("tr", {},
+    const todayRows = () => (s.today_posters.length ? s.today_posters.map((r) => el("tr", {},
       el("td", {}, "Poster " + r.slot, el("span", { class: "sub" }, r.design_key || "")), el("td", {}, r.site_name || "—"),
       el("td", {}, pill(r.publication_status || r.run_status || r.status)), el("td", {}, el("span", { class: "sub" }, r.detail || r.live_url || ""))))
-      : [el("tr", {}, el("td", { colspan: "4", class: "muted" }, "No posters today yet."))]));
+      : [el("tr", {}, el("td", { colspan: "4", class: "muted" }, "No posters today yet."))]);
+    $("#schedule-runs").replaceChildren(...todayRows());
+    $("#ov-today").replaceChildren(...todayRows());
     $("#schedule-days").replaceChildren(...(s.history.length ? s.history.map((d) => el("tr", {}, el("td", {}, d.day),
       ...[d.posters_generated, d.websites_selected, d.waiting_approval, d.submitted_waiting_site, d.live_verified, d.needs_check, d.failed + d.rejected, d.no_website].map((n) => el("td", {}, String(n)))))
       : [el("tr", {}, el("td", { colspan: "9", class: "muted" }, "No daily posters yet."))]));
@@ -186,25 +224,213 @@
   // ---- published posters ----
   const safeUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
   async function loadPublished() {
-    const rows = (await api("GET", "/publications")).slice(0, 80);
+    const [pubs, identification] = await Promise.all([api("GET", "/publications"), api("GET", "/identification")]);
+    publications = pubs;
+    const states = new Map(identification.publications.map(p => [p.id, p]));
+    const newest = identification.notifications[0];
+    if (newest && newest.id > Number(localStorage.getItem("backlink-notification-seen") || 0)) {
+      toast(newest.action === "LINK_ACTIVE" ? "Listing is active" : "Listing link lost", newest.site_name || "Check the publication below", newest.action === "LINK_LOST");
+      localStorage.setItem("backlink-notification-seen", String(newest.id));
+    }
+    $("#listing-notifications").replaceChildren(...identification.notifications.slice(0, 8).map(n => el("p", {}, pill(n.action === "LINK_ACTIVE" ? "ACTIVE" : "LOST", n.action === "LINK_ACTIVE" ? "ok" : "bad"), " ", n.site_name || "Listing", " · ", when(n.created_at))));
+    const rows = publications.filter(p => p.mode === "live");
+    $("#publication-counts").textContent = rows.length + " real publication records | " + rows.filter(p => states.get(p.id)?.link_status === "LIVE").length + " verified active | " + rows.filter(p => p.status === "SUBMITTED_PENDING_REVIEW").length + " awaiting site review";
     $("#published").replaceChildren(...(rows.length ? rows.map((p) => {
+      const tracking = states.get(p.id);
+      let scan = {}; try { scan = JSON.parse(tracking?.identification_json || "{}"); } catch {}
+      const verification = tracking?.link_status || scan.state || "NOT CHECKED";
       const live = p.live_url && safeUrl(p.live_url);
+      const verified = verification === "LIVE";
+      const failed = ["FAILED", "FAILED_VERIFICATION", "CANCELLED"].includes(p.status);
+      const notSubmitted = ["QUEUED", "RETRY", "PUBLISHING", "AWAITING_MANUAL", "NEEDS_HUMAN"].includes(p.status) || failed;
+      const dash = safeUrl(p.dashboard_url) || safeUrl(p.login_url) || safeUrl(p.site_url) || "https://" + p.domain;
+      const dashLabel = p.dashboard_url ? "Site dashboard" : p.login_url ? "Site account (login)" : "Website home";
+      const track = el("ol", { class: "track" },
+        el("li", { class: "done" }, "Poster & post"),
+        el("li", { class: failed ? "bad" : notSubmitted ? "active" : "done" }, failed ? "Not accepted" : notSubmitted ? (p.status === "AWAITING_MANUAL" ? "Not submitted" : "Queued") : "Submitted"),
+        el("li", { class: notSubmitted ? "" : verified || (p.status === "PUBLISHED" && live) ? "done" : "active" }, "Site reviewing"),
+        el("li", { class: verified ? "done" : p.status === "PUBLISHED" && live ? "active" : "" }, verified ? "Live · verified" : p.status === "PUBLISHED" && live ? "Live · not verified" : "Live"));
       const viewPoster = (e) => run(`${p.domain}: poster`, async () => { show($("#poster-img"), await image(`/content/${p.content_id}/poster`)); $("#poster-img").scrollIntoView({ block: "center" }); return "shown in the Ad poster card"; }, e.target);
       const record = (e) => { const u = window.prompt(`Live listing URL on ${p.domain}`); if (!u) return; run(`${p.domain}: record live URL`, () => api("POST", `/publications/${p.id}/manual-url`, { live_url: u.trim() }), e.target).then(refresh); };
+      const setDash = (e) => { const u = window.prompt(`Page on ${p.domain} where TenderHub's listing can be seen (account / "My listings" page)`, p.dashboard_url || ""); if (u === null) return; run(`${p.domain}: dashboard URL`, () => api("PUT", `/sites/${p.site_id}`, { dashboard_url: u.trim() }), e.target).then(refresh); };
+      const proof = (e) => run(`${p.domain}: proof`, async () => {
+        $("#proof-title").textContent = `${p.site_name} — publication #${p.id}`;
+        $("#proof-text").textContent = `Status ${p.status}. Listing check: ${verification}${scan.reason ? " — " + scan.reason : ""}. ${verified ? "The public listing was fetched and its TenderHub link verified." : "Not verified as public yet: the screenshot shows only what the site answered when the form was sent."}`;
+        const shot = await image(`/publications/${p.id}/artifact`).catch(() => null);
+        $("#proof-shot").hidden = !shot; $("#proof-shot-none").hidden = !!shot; if (shot) show($("#proof-shot"), shot);
+        const poster = p.poster_path ? await image(`/content/${p.content_id}/poster`).catch(() => null) : null;
+        $("#proof-poster").hidden = !poster; $("#proof-poster-none").hidden = !!poster; if (poster) show($("#proof-poster"), poster);
+        $("#proof-live").hidden = !live; if (live) $("#proof-live").href = live;
+        $("#proof-dash").href = dash; $("#proof-dash").textContent = "Open " + dashLabel.toLowerCase();
+        $("#proof-dialog").showModal();
+        return "opened";
+      }, e.target);
       return el("tr", {},
-        el("td", {}, p.site_name, el("span", { class: "sub" }, `${p.mode} · #${p.id} · ${when(p.updated_at || p.created_at)}`)),
-        el("td", {}, pill(p.status), p.last_error ? el("span", { class: "sub" }, p.last_error.slice(0, 120)) : null),
-        el("td", {}, live ? el("a", { href: live, target: "_blank", rel: "noopener noreferrer" }, live) : el("span", { class: "muted" }, "—")),
+        el("td", {}, el("strong", {}, p.site_name), el("span", { class: "sub" }, `#${p.id} · ${when(p.updated_at || p.created_at)}`)),
+        el("td", {}, track, el("span", { class: "sub" }, pill(p.status), " Listing check: ", verification, " · ", when(tracking?.last_checked_at || scan.checked_at)),
+          p.review_note ? el("span", { class: "sub" }, p.review_note) : null, scan.reason ? el("span", { class: "sub" }, "Public URL check: " + scan.reason) : null, p.last_error ? el("span", { class: "err" }, p.last_error.slice(0, 160)) : null),
+        el("td", {}, live ? el("a", { href: live, target: "_blank", rel: "noopener noreferrer" }, verified ? "Live listing ↗" : "Listing URL ↗") : el("span", { class: "muted" }, "No public listing URL yet"),
+          el("span", { class: "sub" }, el("a", { href: dash, target: "_blank", rel: "noopener noreferrer" }, dashLabel + " ↗")),
+          el("span", { class: "sub" }, !p.poster_path ? "No poster attached" : p.poster_upload_configured ? "Poster upload configured; public display not verified" : "Poster made; image upload not configured")),
         el("td", {}, el("div", { class: "actions" },
+          el("button", { class: "small", onclick: proof }, "Proof"),
           el("button", { class: "small ghost", onclick: viewPoster }, "Poster"),
+          el("button", { class: "small ghost", onclick: setDash }, p.dashboard_url ? "Change dashboard URL" : "Set dashboard URL"),
           ["SUBMITTED_PENDING_REVIEW", "AWAITING_MANUAL", "NEEDS_REVIEW"].includes(p.status) ? el("button", { class: "small ghost", onclick: record }, "Record live URL") : null)));
     }) : [el("tr", {}, el("td", { colspan: "4", class: "muted" }, "Nothing published yet."))]));
   }
 
-  async function refresh() {
-    try { await Promise.all([loadStatus(), loadMailboxes(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished()]); }
-    catch (e) { if (e.message !== "Forbidden") result("Refresh", e.message, true); }
+  // ---- free-site finder ----
+  let finderTimer = null;
+  const VERDICT = { ready_to_map: ["Ready to map", "ok"], needs_review: ["Needs review", "warn"], blocked: ["Blocked", "bad"] };
+  function step(n, title, value, caption, state) {
+    return el("li", { class: `step ${state}` }, el("span", { class: "step-n" }, state === "done" ? "✓" : String(n)),
+      el("div", {}, el("strong", {}, title), el("span", { class: "step-v" }, value), el("span", { class: "step-c" }, caption)));
   }
+  async function loadFinder() {
+    const d = await api("GET", "/discovery");
+    const run = d.runs[0]; const sm = d.summary;
+    const checked = sm.candidates - sm.waiting_check;
+    renderBulkPicker(d.candidates);
+    $("#finder-steps").replaceChildren(
+      step(1, "Read catalog", run ? fmt(run.scanned) + " directories" : "—", "Public free-directory catalog (submitmystartup.com)", d.finding ? "active" : run ? "done" : ""),
+      step(2, "Apply rules", run ? fmt(run.matched) + " matched" : "—", "Free, no CAPTCHA or badge, global or Sri Lanka", d.finding ? "active" : run ? "done" : ""),
+      step(3, "Add new sites", run ? fmt(run.added) + " added" : "—", run ? fmt(run.already_known) + " already known · max 5 a run" : "New domains only, max 5 a run", d.finding ? "" : run ? "done" : ""),
+      step(4, "Auto-check", fmt(checked) + " / " + fmt(sm.candidates), d.checking ? "Checking " + (d.candidates.find((c) => c.site_id === d.checking_site_id)?.name || "…") : "Form + terms read by the VPS browser", d.checking ? "active" : sm.candidates && !sm.waiting_check ? "done" : ""),
+      step(5, "Verdict", fmt(sm.ready_to_map) + " ready", fmt(sm.needs_review) + " need review · " + fmt(sm.blocked) + " blocked", checked ? "done" : ""),
+      step(6, "Staff enables", fmt(sm.automated) + " automated", "Map form → test fill → staff switches on", sm.automated ? "done" : ""));
+    $("#finder-state").textContent = d.finding ? "Reading the catalog…" : d.checking ? "Checking sites…" : sm.candidates ? `${sm.candidates} candidates` : "";
+    $("#nav-count-finder").textContent = sm.ready_to_map ? String(sm.ready_to_map) : "";
+    $("#finder-source").textContent = "Source: " + d.source;
+    $("#finder-rules").replaceChildren(...d.rules.map((r) => el("li", {}, r)));
+    $("#finder-runs").replaceChildren(...(d.runs.length ? d.runs.map((r) => el("tr", {},
+      el("td", {}, "#" + r.id, el("span", { class: "sub" }, r.actor === "SYSTEM_DISCOVERY" ? "daily automatic" : "on request")),
+      el("td", {}, when(r.started_at)), el("td", {}, fmt(r.scanned)), el("td", {}, fmt(r.matched)), el("td", {}, fmt(r.already_known)), el("td", {}, fmt(r.added)),
+      el("td", {}, pill(r.status, r.status === "done" ? "ok" : r.status === "failed" ? "bad" : "warn"), r.error ? el("span", { class: "err" }, r.error) : null)))
+      : [el("tr", {}, el("td", { colspan: "7", class: "muted" }, "No finder runs recorded yet. Press “Find free sites”."))]));
+    $("#finder-candidates").replaceChildren(...(d.candidates.length ? d.candidates.map((c) => {
+      const v = VERDICT[c.verdict];
+      const next = c.automated ? "Automated posting on" : c.verdict === "ready_to_map" ? (c.has_form_mapping ? "Mapped: test fill, then staff enables" : "Map the form (Claude: map-site-form)")
+        : c.verdict === "needs_review" ? "A person reviews the site" : c.verdict === "blocked" ? "Stays manual (not automated)" : "Waiting for the check";
+      const recheck = (e) => run(`Check ${c.domain}`, async () => { await api("POST", "/discovery/check", { site_ids: [c.site_id] }); pollFinder(); return "check started"; }, e.target);
+      return el("tr", {},
+        el("td", {}, el("strong", {}, c.name), el("span", { class: "sub" }, el("a", { href: safeUrl(c.url) || "#", target: "_blank", rel: "noopener noreferrer" }, c.domain)),
+          el("span", { class: "sub" }, (c.run_id ? "Run #" + c.run_id : "Earlier run") + " · " + when(c.created_at))),
+        el("td", {}, pill(c.stage, c.stage === "checked" ? "ok" : "warn")),
+        el("td", {}, c.stage !== "checked" ? el("span", { class: "muted" }, "—") : c.page_challenge && c.page_challenge !== "none" ? pill(c.page_challenge, "bad")
+          : el("span", {}, `${fmt(c.form_count)} form(s) · ${fmt(c.field_count)} visible fields`)),
+        el("td", {}, c.stage !== "checked" ? el("span", { class: "muted" }, "—") : c.terms_flags.length ? el("div", { class: "status" }, ...c.terms_flags.map((x) => pill(x.replace(/_/g, " "), x === "forbids_automation" ? "bad" : "warn"))) : el("span", {}, "No flags"),
+          c.terms_url && safeUrl(c.terms_url) ? el("span", { class: "sub" }, el("a", { href: safeUrl(c.terms_url), target: "_blank", rel: "noopener noreferrer" }, "Terms page")) : c.stage === "checked" ? el("span", { class: "sub" }, "No terms page found") : null),
+        el("td", {}, v ? pill(v[0], v[1]) : el("span", { class: "muted" }, "—"), c.verdict_reason ? el("span", { class: "sub" }, c.verdict_reason) : null),
+        el("td", {}, el("span", {}, next), el("div", { class: "actions" }, el("button", { class: "small ghost", onclick: recheck, disabled: d.checking }, "Check again"))));
+    }) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, "No candidates yet."))]));
+    clearTimeout(finderTimer);
+    if (d.finding || d.checking) finderTimer = setTimeout(() => void loadFinder().catch(() => {}), 4000);
+    return d;
+  }
+  const pollFinder = () => { clearTimeout(finderTimer); finderTimer = setTimeout(() => void loadFinder().catch(() => {}), 800); };
+
+  // ---- published poster links + Excel export ----
+  async function loadPublishedLinks() {
+    const [live, all] = await Promise.all([api("GET", "/published-links"), api("GET", "/published-links?scope=all")]);
+    $("#links-note").textContent = `${live.length} published link(s) from ${all.length} real submission(s). ${all.length - live.length} still under the site's review (no public link yet). Only links the engine found or a person recorded are listed.`;
+    $("#published-links").replaceChildren(...(live.length ? live.map((r) => {
+      const u = safeUrl(r.listing_url);
+      return el("tr", {}, el("td", {}, el("strong", {}, r.site_name), el("span", { class: "sub" }, r.domain)),
+        el("td", {}, u ? el("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, u) : r.listing_url),
+        el("td", {}, pill(r.verified.startsWith("Yes") ? "verified" : r.verified, r.verified.startsWith("Yes") ? "ok" : "warn")),
+        el("td", {}, when(r.last_checked)));
+    }) : [el("tr", {}, el("td", { colspan: "4", class: "muted" }, "No published link yet."))]));
+  }
+  async function download(scope, button) {
+    return run(scope === "all" ? "Export all submissions" : "Export published links", async () => {
+      const res = await fetch(API + "/published-links/export.xlsx" + (scope === "all" ? "?scope=all" : ""), { cache: "no-store", headers: { "x-marketing-key": sessionStorage.getItem(KEY) || "" } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      const name = (res.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "tenderhub-published-links.xlsx";
+      const url = URL.createObjectURL(await res.blob());
+      const a = el("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return `downloaded ${name}`;
+    }, button);
+  }
+
+  async function refresh() {
+    try { await Promise.all([loadStatus(), loadMailboxes(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulk()]); }
+    catch (e) { if (e.message !== "Forbidden") result("Refresh", e.message, true); }
+    finally { renderStats(); }
+  }
+
+  // ---- overview stat cards (computed from the data loaded above) ----
+  const needsPerson = (s) => ["needs_human", "reauth_required", "blocked"].includes(s.login_status) || !["none", "unknown", null, undefined, ""].includes(s.challenge_status);
+  const fmt = (n) => (n == null || Number.isNaN(Number(n)) ? "—" : Number(n).toLocaleString("en-GB"));
+  function stat(id, value, caption) {
+    $(`#${id}`).textContent = fmt(value);
+    const cap = $(`#${id}-cap`);
+    if (caption !== undefined && cap) cap.textContent = caption;
+  }
+  function renderStats() {
+    if (document.body.classList.contains("locked")) return;
+    const sum = summaryData, sch = scheduleData;
+    const auto = sites.filter((s) => s.automation_policy === "browser_permitted" || s.automation_policy === "api").length;
+    const needs = sites.filter(needsPerson).length;
+    const free = sites.filter((s) => String(s.notes || "").includes("Where to Submit Your Startup") && (s.automation_policy || "manual") === "manual").length;
+    stat("st-sites", sites.length, sum ? `${fmt(sum.sites.verified)} reachable · ${fmt(sum.logins.success)} signed in` : "");
+    stat("st-auto", auto);
+    stat("st-needs", needs);
+    stat("st-free", free);
+    if (sch) {
+      const eligible = sch.eligible_sites || [];
+      stat("st-eligible", eligible.length, eligible.length ? eligible.slice(0, 3).map((x) => x.name).join(", ") : "No website eligible right now");
+      stat("st-posters", sch.today_counts.posters_generated, `${fmt(sch.today_counts.websites_selected)} given to a website`);
+    }
+    if (publications) {
+      const waiting = publications.filter((p) => p.status === "SUBMITTED_PENDING_REVIEW").length;
+      stat("st-submitted", waiting, sch ? `${fmt(sch.today_counts.submitted_waiting_site)} from today's posters` : "All publications");
+    }
+    if (sum) stat("st-live", sum.links.live, `${fmt(sum.links.dofollow)} dofollow · ${fmt(sum.links.lost)} lost`);
+    $("#nav-count-sites").textContent = sites.length ? String(sites.length) : "";
+    $("#nav-count-needs").textContent = needs ? String(needs) : "";
+  }
+
+  // ---- sections (hash based) ----
+  const SECTIONS = {
+    overview: ["Overview", "Backlink engine health, today's posters and recent activity."],
+    websites: ["Websites", "Every backlink website: security, sign-in, credentials and publishing permission."],
+    automation: ["Today's automation", "Select websites and follow the queued process step by step."],
+    finder: ["Free-site finder", "How new free websites are collected, checked and handed to staff."],
+    daily: ["Daily posters", "The 24/7 schedule: up to 3 posters a day, one website each."],
+    posts: ["Posts & published", "Prepared posts, posters and live listing URLs."],
+    accounts: ["Accounts", "Shared sign-in identity and the Gmail inbox for verification emails."],
+    activity: ["Activity", "Results of your actions and the engine's activity log."],
+  };
+  function showSection() {
+    const hash = location.hash.slice(1);
+    const name = Object.prototype.hasOwnProperty.call(SECTIONS, hash) ? hash : "overview";
+    for (const p of document.querySelectorAll("#app [data-section]")) p.hidden = p.dataset.section !== name;
+    for (const a of document.querySelectorAll("[data-nav]")) { if (a.dataset.nav === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+    $("#subnav-title").textContent = SECTIONS[name][0]; $("#subnav-desc").textContent = SECTIONS[name][1];
+    document.title = `${SECTIONS[name][0]} — TenderHub Backlinks`;
+  }
+  window.addEventListener("hashchange", () => { showSection(); window.scrollTo(0, 0); });
+  showSection();
+  // The top search box drives the Websites filter (#filter) and vice versa.
+  const topSearch = $("#top-search");
+  topSearch.addEventListener("input", () => { $("#filter").value = topSearch.value; renderSites(); if (topSearch.value && location.hash !== "#websites") location.hash = "websites"; });
+  topSearch.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); location.hash = "websites"; } });
+  $("#filter").addEventListener("input", () => { topSearch.value = $("#filter").value; });
+  document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); topSearch.focus(); topSearch.select(); } });
+  // Shortcuts to the "Needs a person" filter.
+  const showNeedsPerson = () => { $("#needs-person").checked = true; renderSites(); };
+  $("#nav-needs-person").addEventListener("click", showNeedsPerson);
+  $("#st-needs-link").addEventListener("click", showNeedsPerson);
+  // Overview header buttons trigger the existing handlers.
+  $("#ov-run").addEventListener("click", () => $("#schedule-run").click());
+  $("#proof-close").addEventListener("click", () => $("#proof-dialog").close());
+  $("#export-live").addEventListener("click", (e) => download("live", e.target));
+  $("#export-all").addEventListener("click", (e) => download("all", e.target));
+  $("#ov-discover").addEventListener("click", () => $("#discover-sites").click());
+  $("#finder-run").addEventListener("click", () => $("#discover-sites").click());
+  $("#finder-check").addEventListener("click", (e) => run("Check unchecked sites", async () => { const r = await api("POST", "/discovery/check", {}); pollFinder(); return r.status.summary.waiting_check ? `checking ${r.status.summary.waiting_check} site(s)` : "all candidates are checked"; }, e.target));
 
   // ---- dialogs ----
   let current = null;
@@ -246,7 +472,7 @@
   $("#unlock-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     sessionStorage.setItem(KEY, $("#key").value.trim()); $("#key").value = "";
-    try { await api("GET", "/summary"); $("#unlock").hidden = true; $("#app").hidden = false; $("#lock").hidden = false; $("#unlock-error").textContent = ""; refresh(); }
+    try { await api("GET", "/summary"); setLocked(false); $("#unlock-error").textContent = ""; refresh(); }
     catch (err) { if (err.message !== "Forbidden") lock(err.message); }
   });
   $("#lock").addEventListener("click", () => lock());
@@ -270,6 +496,114 @@
     run(`Add ${body.url}`, () => api("POST", "/sites", body), f.querySelector("button")).then((d) => { if (d) f.reset(); refresh(); });
   });
   ["#filter", "#needs-person", "#with-cred"].forEach((s) => $(s).addEventListener("input", renderSites));
+  $("#identify-now").addEventListener("click", e => run("Check listing activation", () => api("POST", "/identification/run"), e.target).then(refresh));
+  setInterval(() => { if (sessionStorage.getItem(KEY) && !document.hidden) void loadPublished().then(renderStats).catch(() => {}); }, 60000);
+
+  let verificationId = null, verificationTimer = null, verificationBusy = false;
+  const verificationDialog = $("#verification-dialog");
+  function verificationStatus(session) {
+    const v=session.identification;
+    const label=v && v.kind !== "none" ? "Step: " + v.kind + " | Method: " + v.method + " | Channel: " + v.channel + " | Confidence: " + v.confidence : "No active code or email confirmation step detected";
+    $("#verification-state").textContent=session.url+" | "+label+" | Expires: "+when(session.expires_at);
+  }
+  async function verificationFrame() {
+    if (!verificationId || verificationBusy) return;
+    verificationBusy = true;
+    try {
+      const [frame,session]=await Promise.all([image("/verification/sessions/" + verificationId + "/frame"),api("GET","/verification/sessions/"+verificationId)]);
+      show($("#verification-frame"), frame); verificationStatus(session);
+    }
+    finally { verificationBusy = false; }
+  }
+  async function openVerification(site, button) {
+    await run(site.domain + ": open verification browser", async () => {
+      const session = await api("POST", "/sites/" + site.id + "/verification/open", {});
+      verificationId = session.session_id;
+      $("#verification-title").textContent = "Chromium verification - " + site.domain;
+      verificationStatus(session);
+      $("#verification-frame").hidden = true;
+      verificationDialog.showModal();
+      await verificationFrame();
+      clearInterval(verificationTimer);
+      verificationTimer = setInterval(() => { if (!document.hidden) void verificationFrame().catch(() => {}); }, 2500);
+      return session.note;
+    }, button);
+  }
+  async function verificationInput(body) {
+    if (!verificationId || verificationBusy) return;
+    verificationBusy = true;
+    try { await api("POST", "/verification/sessions/" + verificationId + "/input", body); }
+    catch(error) { toast("Browser action",error.message,true); }
+    finally { verificationBusy = false; }
+    await verificationFrame();
+  }
+  $("#verification-frame").addEventListener("click", e => {
+    if (!e.isTrusted) return;
+    const bounds = e.currentTarget.getBoundingClientRect();
+    void verificationInput({type:"click",x:(e.clientX-bounds.left)*1366/bounds.width,y:(e.clientY-bounds.top)*900/bounds.height});
+  });
+  $("#verification-refresh").addEventListener("click", () => void verificationFrame().catch(e => toast("Browser",e.message,true)));
+  for (const [name,key] of [["tab","Tab"],["enter","Enter"],["clear","Control+A"],["backspace","Backspace"]]) $("#verification-"+name).addEventListener("click", () => void verificationInput({type:"key",key}));
+  $("#verification-up").addEventListener("click", () => void verificationInput({type:"scroll",delta:-650}));
+  $("#verification-down").addEventListener("click", () => void verificationInput({type:"scroll",delta:650}));
+  $("#verification-send").addEventListener("click", () => { const field=$("#verification-text");const text=field.value;field.value="";void verificationInput({type:"text",text}); });
+  $("#verification-complete").addEventListener("click", e => run("Save verified session", async () => {
+    if (!verificationId || verificationBusy) throw new Error("Wait for the browser to finish updating.");
+    verificationBusy=true;
+    try { const saved=await api("POST", "/verification/sessions/"+verificationId+"/complete",{});verificationId=null;verificationDialog.close();await refresh();return saved.detail; }
+    finally { verificationBusy=false; }
+  },e.target));
+  $("#verification-close").addEventListener("click", () => verificationDialog.close());
+  verificationDialog.addEventListener("close", () => {
+    clearInterval(verificationTimer);const id=verificationId;verificationId=null;$("#verification-text").value="";
+    if(id)void api("DELETE","/verification/sessions/"+id).catch(()=>{});
+  });
+
+
+  let bulkTimer=null, bulkSelected=null, bulkChoosing=false, bulkActive=false;
+  function selectedBulkCount(){const n=bulkSelected?.size||0;$("#bulk-selected-count").textContent=n+" websites selected";$("#bulk-start").disabled=!n||bulkActive;}
+  function renderBulkPicker(candidates){
+    const ordered=[...candidates].sort((a,b)=>a.id-b.id);
+    if(bulkSelected===null)bulkSelected=new Set(ordered.slice(0,54).map(c=>c.site_id));
+    const known=new Set(ordered.map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>known.has(id)));
+    $("#bulk-sites").replaceChildren(...ordered.map(c=>el("label",{class:"bulk-choice"},
+      el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);selectedBulkCount();}}),
+      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+(c.automated?"Publishing configured":c.verdict||"Waiting for check"))))));
+    selectedBulkCount();
+  }
+  function bulkSteps(item,checkOnly){
+    const stopped=["blocked","needs_setup","failed","needs_review"].includes(item.status);
+    const checkComplete=!!item.content_id||!!item.publication_id||["checked","submitted","published","already_submitted"].includes(item.status);
+    const accepted=["PUBLISHED","SUBMITTED_PENDING_REVIEW"].includes(item.publication_status);
+    const steps=el("ol",{class:"track"},el("li",{class:"done"},"Queued"),el("li",{class:checkComplete?"done":item.status==="pending"?"":item.status==="checking"?"active":stopped?"bad":"done"},"Site check"));
+    if(checkOnly)return steps;
+    steps.append(el("li",{class:item.content_id?"done":item.status==="preparing"?"active":stopped?"bad":""},item.content_id&&!item.poster_path?"Post ready":"Poster"),
+      el("li",{class:accepted?"done":["publishing","retry_wait"].includes(item.status)?"active":stopped?"bad":""},"Submit"),
+      el("li",{class:item.publication_status==="PUBLISHED"?"done":accepted?"active":""},"Site review"),
+      el("li",{class:item.link_status==="LIVE"?"done":""},"Live verified"));return steps;
+  }
+  async function loadBulk(){
+    if(!sessionStorage.getItem(KEY))return;
+    const d=await api("GET","/bulk/status");clearTimeout(bulkTimer);bulkActive=d.active;selectedBulkCount();
+    const show=!!d.run&&!bulkChoosing;$("#bulk-select").hidden=show;$("#bulk-progress").hidden=!show;$("#bulk-new").disabled=d.active;
+    const c=d.counts;
+    $("#nav-count-bulk").textContent=d.active?String((c.total||0)-(c.processed||0)):"";
+    $("#bulk-status").textContent=d.run?"Run #"+d.run.id+" | "+d.run.status+" | "+(c.processed||0)+"/"+(c.total||0)+" processed | "+(c.new_submissions||0)+" new submissions | "+((c.blocked||0)+(c.needs_setup||0)+(c.failed||0)+(c.needs_review||0))+" need attention":"";
+    $("#bulk-items").replaceChildren(...d.items.map(item=>el("tr",{},
+      el("td",{},item.site_name||item.domain,el("span",{class:"sub"},item.domain)),
+      el("td",{},bulkSteps(item,d.run.action==="check_only")),
+      el("td",{},pill(item.status),el("span",{class:"sub"},item.reason||"Waiting for the engine"),item.publication_status?el("span",{class:"sub"},item.publication_status):null,item.content_id?el("a",{href:"#posts"},"View post #"+item.content_id):null),
+      el("td",{},item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):"Not public yet"))));
+    if(d.active||d.items.some(i=>i.publication_status==="SUBMITTED_PENDING_REVIEW"))bulkTimer=setTimeout(()=>void loadBulk().catch(()=>{}),d.active?4000:30000);
+  }
+  $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-sites").querySelectorAll("input").forEach(input=>{input.checked=true;bulkSelected.add(Number(input.value));});selectedBulkCount();});
+  $("#bulk-select-none").addEventListener("click",()=>{bulkSelected.clear();$("#bulk-sites").querySelectorAll("input").forEach(input=>input.checked=false);selectedBulkCount();});
+  $("#bulk-new").addEventListener("click",()=>{bulkChoosing=true;$("#bulk-select").hidden=false;$("#bulk-progress").hidden=true;selectedBulkCount();});
+  $("#bulk-start").addEventListener("click",e=>run("Start selected automation",async()=>{
+    const action=$("#bulk-task").value;
+    const d=await api("POST","/bulk/start",{count:bulkSelected.size,site_ids:[...bulkSelected],action,approve_content:action==="publish"});
+    bulkChoosing=false;await loadBulk();return "Run #"+d.run.id+" queued. The VPS processes each site automatically.";
+  },e.target));
   $("#refresh").addEventListener("click", refresh);
   $("#import-additional").addEventListener("click", (event) => {
     run("Import researched websites", async () => {
@@ -277,6 +611,15 @@
       return `${result.created} added, ${result.skipped.length} skipped.`;
     }, event.currentTarget).then(refresh);
   });
+  $("#discover-sites").addEventListener("click", (event) => {
+    location.hash = "finder";
+    pollFinder();
+    run("Find free sites", async () => {
+      const result = await api("POST", "/sites/discover");
+      const names = result.added.map((site) => site.name);
+      return names.length ? `Added ${names.length} for review: ${names.join(", ")}. Checking each one now.` : `No new matching sites (${result.matched} matched, all already known).`;
+    }, event.currentTarget).then(refresh);
+  });
 
-  if (sessionStorage.getItem(KEY)) { $("#unlock").hidden = true; $("#app").hidden = false; $("#lock").hidden = false; refresh(); }
+  if (sessionStorage.getItem(KEY)) { setLocked(false); refresh(); }
 })();

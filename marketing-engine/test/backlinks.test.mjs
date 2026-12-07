@@ -637,6 +637,22 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     assert.equal(new Set((await db.queryAll('SELECT design_key FROM backlink_daily_posters')).map(r=>r.design_key)).size,6,'6 posters, 6 designs');
     assert.equal(st.history.length,2);
 
+    // Staff enables a public form later on the same posting day.
+    const pending = await db.queryOne("SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE day_key='2026-12-07' AND slot=2");
+    const publicForm=await reg.BacklinkRegistry.create({name:'Public form',url:'https://public.example.lk/',publish_config:cfg},'t');
+    const needsProfile=await reg.BacklinkRegistry.create({name:'Requires a profile',url:'https://profile.example.lk/',publish_config:{...cfg,fields:{'#phone':'profile.phone'}}},'t');
+    for (const site of [publicForm,needsProfile]) await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+    st=await S.status(mon);
+    assert.deepEqual(st.eligible_sites.map(s=>s.id),[publicForm.id]);
+    assert.equal(st.today_done,false);
+    assert.equal((await S.tick('t',false,mon)).made,0,'no extra poster was made');
+    assert.equal((await S.tick('t',false,mon)).made,0,'a subsequent pass leaves the batch alone');
+    st=await S.status(mon);
+    assert.deepEqual(st.today_posters.map(r=>r.status),['assigned','assigned','no_site']);
+    assert.equal(st.today_posters[1].site_id,publicForm.id);
+    assert.equal(st.today_posters[1].run_status,'pending_approval');
+    assert.deepEqual(await db.queryOne('SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE id=?',[pending.id]),pending);
+
     // One listing per website: a live submission removes the site for good.
     const c1=(await content.BacklinkContent.list({siteId:ids[0]}))[0];
     await db.execute("INSERT INTO backlink_publications (site_id, content_id, mode, status, idempotency_key) VALUES (?, ?, 'live', 'SUBMITTED_PENDING_REVIEW', 'k1')",[ids[0],c1.id]);
@@ -654,6 +670,38 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     assert.equal(pubs.phoneLocal('777120156'),'0777120156');
     assert.equal(pubs.phoneLocal('+94 77 712 0156'),'0777120156');
     assert.equal(pubs.oneListing({}),true); assert.equal(pubs.oneListing({one_listing:false}),false);
+  `));
+});
+
+test('scheduler drains only its due publications after a restart and respects retry timing', () => {
+  ok(run(`
+    const { BacklinkSchedule }=require('./dist/services/backlinks/schedule.js');
+    const site=await reg.BacklinkRegistry.create({name:'Directory',url:'https://directory.example.lk'},'t');
+    const ad=await content.BacklinkContent.generate(site.id,{kind:'company_profile',withPoster:false},'t');
+    const rows=[
+      ['manual','test','QUEUED',null,false],
+      ['scheduled','test','QUEUED',null,true],
+      ['retry','test','RETRY','2999-01-01 00:00:00',true],
+      ['paused-live','live','QUEUED',null,true],
+      ['manual-stale','test','PUBLISHING',null,false],
+      ['scheduled-stale','test','PUBLISHING',null,true],
+    ];
+    for(const [key,mode,status,next,scheduled] of rows){
+      const row=await db.execute('INSERT INTO backlink_publications (site_id,content_id,mode,status,idempotency_key,next_attempt_at) VALUES (?,?,?,?,?,?)',[site.id,ad.id,mode,status,key,next]);
+      if(scheduled) await db.execute("INSERT INTO backlink_schedule_runs (week_key,site_id,content_id,publication_id,status) VALUES ('2026-W50',?,?,?,'queued')",[site.id,ad.id,row.lastInsertRowid]);
+    }
+    await db.execute("UPDATE backlink_publications SET claimed_at='2020-01-01 00:00:00', attempt_count=1 WHERE status='PUBLISHING'");
+    worker.BacklinkWorker.processOne=async(id)=>{
+      await db.execute("UPDATE backlink_publications SET status='DRY_RUN' WHERE id=?",[id]);
+      return 'dry_run';
+    };
+    const statuses = async()=> (await db.queryAll('SELECT status, attempt_count FROM backlink_publications ORDER BY id')).map(r=>[r.status,r.attempt_count]);
+    await BacklinkSchedule.sync('t');
+    assert.deepEqual(await statuses(),[['QUEUED',0],['DRY_RUN',1],['RETRY',0],['QUEUED',0],['PUBLISHING',1],['NEEDS_REVIEW',1]]);
+    await db.execute("UPDATE backlink_publications SET next_attempt_at='2020-01-01 00:00:00' WHERE idempotency_key='retry'");
+    await BacklinkSchedule.sync('t');
+    await BacklinkSchedule.sync('t');
+    assert.deepEqual(await statuses(),[['QUEUED',0],['DRY_RUN',1],['DRY_RUN',1],['QUEUED',0],['PUBLISHING',1],['NEEDS_REVIEW',1]]);
   `));
 });
 
@@ -723,7 +771,6 @@ test('end to end: 3 posters go to 3 websites, one each, only after approval; the
       for (const n of [1,2,3,4]) {
         const cfg={url:'${fx.base}/dir'+n+'/add',no_login:true,fields:{'#t':'title','#d':'description','#u':'url'},file_selector:'#f',submit_selector:'#go',success_selector:'#ok'};
         const site=await reg.BacklinkRegistry.create({name:'Directory '+n,url:'https://directory'+n+'.example.lk/',publish_config:cfg},'t');
-        await cred.BacklinkCredentials.setForSite(site.id,{secret:{username:'team@tenderhub.lk',password:'x'}},'t');
         await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
         ids.push(site.id);
       }
@@ -761,4 +808,57 @@ test('end to end: 3 posters go to 3 websites, one each, only after approval; the
     assert.ok(fx.received.every((x) => x.url.startsWith('https://tenderhub.lk')), 'every listing links to tenderhub.lk');
     assert.ok(fx.received.every((x) => x.title.length > 10));
   } finally { fx.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('read-page tries the terms pages, flags rules against bots and stays on the site domain', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+  const server = http.createServer((req, res) => {
+    const pad = ' Lorem ipsum dolor sit amet, consectetur adipiscing elit.'.repeat(12);
+    if (req.url === '/terms-of-service') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<h1>Terms</h1><p>${pad}</p><p>You may not access the website via any automated means, including bots.</p><p>Featured listing $19 one-time.</p>`); }
+    if (req.url === '/about') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>Free listings. No account needed.</p>'); }
+    res.writeHead(404); res.end('nope');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r = await runAsync(`
+      const { readSitePage } = require('./dist/services/backlinks/form-inspect.js');
+      const site = await reg.BacklinkRegistry.create({ name: 'Dir', url: '${base}/' }, 't');
+      const t = await readSitePage(site.id, undefined, 't');
+      assert.equal(t.url, '${base}/terms-of-service');
+      const flags = t.flags.map((f) => f.flag);
+      assert.ok(flags.includes('forbids_automation'), JSON.stringify(t.flags));
+      assert.ok(flags.includes('paid'));
+      assert.ok(t.tried.length >= 2, 'tried /terms first');
+      const a = await readSitePage(site.id, '/about', 't');
+      assert.deepEqual(a.flags, []);
+      await assert.rejects(readSitePage(site.id, 'https://evil.example.com/terms', 't'), /must be on/);
+    `);
+    assert.equal(r.status, 0, r.stderr);
+  } finally { server.close(); }
+});
+
+test('a form the site refuses (validation error) is recorded as failed, not as submitted', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+  const form = (err) => `<form method="post" action="/add">${err ? '<p class="err">Please fix the highlighted fields before submitting.</p>' : ''}<input id="t" name="title"><input id="u" name="url"><button id="go" type="submit">Submit for review</button></form>`;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ip') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ip":"127.0.0.1"}'); }
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(form(req.method === 'POST'));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r = await runAsync(`
+      const content=require('./dist/services/backlinks/content.js');
+      const worker=require('./dist/services/backlinks/worker.js');
+      const site=await reg.BacklinkRegistry.create({name:'Strict',url:'https://strict.example.lk/',publish_config:{url:'${base}/add',no_login:true,fields:{'#t':'title','#u':'url'},submit_selector:'#go'}},'t');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+      const c=await content.BacklinkContent.generate(site.id,{kind:'company_profile'},'t');
+      await content.BacklinkContent.approve(c.id,'staff#reviewer');
+      const pub=await worker.BacklinkWorker.queue(c.id,'live','staff#reviewer');
+      await worker.BacklinkWorker.runDue(1,'t');
+      const row=await db.queryOne('SELECT status,last_error FROM backlink_publications WHERE id=?',[pub.id]);
+      assert.notEqual(row.status,'SUBMITTED_PENDING_REVIEW',row.last_error);
+      assert.match(row.last_error||'',/refused the form/);
+    `, "CONFIG.BACKLINK_MODE='live';");
+    assert.equal(r.status, 0, r.stderr);
+  } finally { server.close(); }
 });

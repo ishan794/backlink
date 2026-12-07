@@ -1,3 +1,4 @@
+import { identifyVerification } from "./verification-identification.js";
 import type { Page } from "playwright-core";
 import { execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
@@ -32,7 +33,6 @@ const PLACEHOLDERS = ["email", "username", "password", "company", "website", "fu
 const EMAIL_INPUT = 'input[type="email"], input[name*="email" i], input[id*="email" i]';
 const USER_INPUT = 'input[name*="user" i]:not([type="email"]):not([type="password"]), input[id*="user" i]:not([type="email"]):not([type="password"])';
 const SUBMIT = 'button[type="submit"], input[type="submit"], button:has-text("Sign up"), button:has-text("Register"), button:has-text("Create account")';
-const VERIFY_EMAIL = /verify your email|confirm your email|confirmation (email|link)|check your (inbox|email)|activation (email|link)|we('ve| have) sent/i;
 
 /** Values a template may use. Business details come only from the credential; nothing is invented. */
 function profile(secret: SiteSecret): Record<string, string | undefined> {
@@ -148,14 +148,15 @@ export class BacklinkRegistration {
             ]);
             await settleAfterSubmit(page, cfg.success_url_pattern);
             check = await pageChallenge(page);
-            const body = await page.content().catch(() => "");
+            const verification = await identifyVerification(page);
             const loginCfg: LoginConfig = { success_selector: cfg.success_selector, success_url_pattern: cfg.success_url_pattern };
             if (check.challenge !== "none") { outcome = "needs_human"; challenge = check.challenge; detail = `After submit: ${check.reason} The account may or may not exist; check by hand.`; }
             else if (cfg.failure_selector && await page.locator(cfg.failure_selector).first().isVisible().catch(() => false)) {
               outcome = "failed";
               detail = `The site refused the registration: ${(await page.locator(cfg.failure_selector).first().innerText().catch(() => "")).slice(0, 200)}`;
             }
-            else if (VERIFY_EMAIL.test(body)) { outcome = "pending_verification"; detail = "Account created; the site sent a verification email. Open it, then run Test login."; }
+            else if (verification.kind === 'email_verification') { outcome = 'pending_verification'; detail = 'Account submission reached email confirmation (' + verification.method + '). Check the connected mailbox.'; }
+            else if (verification.kind !== 'none') { outcome = 'needs_human'; challenge = verification.kind === 'login_otp' ? 'two_factor' : verification.kind; detail = 'After submit: verification step ' + verification.kind + ' (' + verification.method + ') is incomplete.'; }
             else if (await isSignedIn(page, loginCfg, url)) { outcome = "registered"; detail = "Account created."; }
             else { outcome = "unclear"; detail = "Submitted, but the result page did not confirm success. Check the inbox and the site by hand."; }
             if (outcome === "registered") await storeState(siteId, context, "automation");
@@ -224,6 +225,7 @@ export class BacklinkAccounts {
       const l = await BacklinkBrowser.testLogin(siteId, actor);
       steps.push({ step: "login", outcome: l.outcome, detail: l.detail });
       if (l.outcome === "success") return done("signed_in", "Nothing to do.");
+      if (l.outcome === "error") return done("error", l.detail);
       if (l.outcome === "needs_human" || l.outcome === "blocked") return done(l.outcome, "Use Human sign-in to pass the security check; it is never bypassed.");
     } else if (!secret?.password) {
       return done("no_credential", "Set a credential for this site or opt it in to the shared identity.");

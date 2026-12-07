@@ -29,12 +29,28 @@ router.post('/benefits/worker/publish', BenefitsController.publishWorker);
 
 // Backlink distribution engine (separate module; reuses tenders, AI copy,
 // branding and posters but never the social publishing queue).
+router.get("/backlinks/identification", BacklinksController.identification);
+router.post("/backlinks/identification/run", BacklinksController.identify);
+router.post("/backlinks/sites/:id/verification/check", BacklinksController.chromiumCheck);
+router.post("/backlinks/sites/:id/verification/open", BacklinksController.chromiumOpen);
+router.get("/backlinks/verification/sessions/:sessionId", BacklinksController.chromiumStatus);
+router.get("/backlinks/verification/sessions/:sessionId/frame", BacklinksController.chromiumFrame);
+router.post("/backlinks/verification/sessions/:sessionId/input", BacklinksController.chromiumInput);
+router.post("/backlinks/verification/sessions/:sessionId/complete", BacklinksController.chromiumComplete);
+router.delete("/backlinks/verification/sessions/:sessionId", BacklinksController.chromiumClose);
+router.post("/backlinks/bulk/start", BacklinksController.bulkStart);
+router.get("/backlinks/bulk/status", BacklinksController.bulkStatus);
 router.get("/backlinks/summary", BacklinksController.summary);
 router.get("/backlinks/activity", BacklinksController.activity);
 router.get("/backlinks/sites", BacklinksController.sites);
 router.post("/backlinks/sites", BacklinksController.createSite);
 router.post("/backlinks/sites/import", BacklinksController.importSites);
 router.post("/backlinks/sites/import-additional", BacklinksController.importAdditionalSites);
+router.post("/backlinks/sites/discover", BacklinksController.discoverSites);
+router.get("/backlinks/discovery", BacklinksController.discovery);
+router.get("/backlinks/published-links", BacklinksController.publishedLinks);
+router.get("/backlinks/published-links/export.xlsx", BacklinksController.publishedExport);
+router.post("/backlinks/discovery/check", BacklinksController.checkFreeSites);
 router.post("/backlinks/sites/probe-all", BacklinksController.probeAll);
 router.put("/backlinks/sites/:id", BacklinksController.updateSite);
 router.delete("/backlinks/sites/:id", BacklinksController.deleteSite);
@@ -68,6 +84,7 @@ router.get("/backlinks/content/:id/poster", BacklinksController.contentPoster);
 router.get("/backlinks/poster/preview", BacklinksController.posterPreview);
 router.get("/backlinks/schedule", BacklinksController.schedule);
 router.post("/backlinks/sites/:id/inspect-form", BacklinksController.inspectForm);
+router.post("/backlinks/sites/:id/read-page", BacklinksController.readPage);
 router.get("/backlinks/publications/:id/artifact", BacklinksController.publicationArtifact);
 router.put("/backlinks/schedule", BacklinksController.setSchedule);
 router.post("/backlinks/schedule/run", BacklinksController.runSchedule);

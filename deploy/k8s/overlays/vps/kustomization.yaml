@@ -10,7 +10,7 @@ resources:
 images:
   - name: ghcr.io/ishan794/tenderhub-backlinks
     newName: docker.io/library/tenderhub-backlinks
-    newTag: 1.0.15
+    newTag: 1.0.33
 patches:
   - target: { kind: Deployment, name: backlink-engine }
     patch: |-
@@ -30,6 +30,9 @@ patches:
       - op: replace
         path: /data/BACKLINK_MODE
         value: live
+      - op: replace
+        path: /data/BACKLINK_DISCOVERY_ENABLED
+        value: "true"
   - target: { kind: PersistentVolumeClaim, name: backlink-engine-storage }
     patch: |-
       - op: replace

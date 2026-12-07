@@ -1,3 +1,6 @@
+import { BacklinkBulk } from "../services/backlinks/bulk.js";
+import { ChromiumVerification } from "../services/backlinks/chromium-verification.js";
+import { PublicationIdentification } from "../services/backlinks/identification.js";
 import type { Request, Response } from "express";
 import { BacklinkError } from "../services/backlinks/common.js";
 import { BacklinkRegistry, publicSite } from "../services/backlinks/registry.js";
@@ -15,7 +18,9 @@ import { CONFIG } from "../config/env.js";
 import fs from "fs";
 import path from "path";
 import { BacklinkSchedule } from "../services/backlinks/schedule.js";
-import { inspectForm } from "../services/backlinks/form-inspect.js";
+import { checkCandidates, discoverFreeSites, discoveryStatus } from "../services/backlinks/discovery.js";
+import { publishedRows, publishedXlsx } from "../services/backlinks/export.js";
+import { inspectForm, readSitePage } from "../services/backlinks/form-inspect.js";
 import { queryOne } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
 
@@ -37,6 +42,20 @@ const run = async (res: Response, task: () => Promise<unknown>) => {
 };
 
 export class BacklinksController {
+  static bulkStart(req: Request,res: Response){return run(res,()=>BacklinkBulk.start(Number(req.body?.count ?? 54),req.body?.approve_content===true,who(req),Array.isArray(req.body?.site_ids)?req.body.site_ids.map(Number):undefined,req.body?.action==='check_only'));}
+  static bulkStatus(_req: Request,res: Response){return run(res,()=>BacklinkBulk.status());}
+  static chromiumCheck(req: Request, res: Response) { return run(res, () => ChromiumVerification.check(id(req),who(req))); }
+  static chromiumOpen(req: Request, res: Response) { return run(res, () => ChromiumVerification.open(id(req),who(req))); }
+  static chromiumStatus(req: Request, res: Response) { return run(res, () => ChromiumVerification.status(String(req.params.sessionId))); }
+  static chromiumInput(req: Request, res: Response) { return run(res, () => ChromiumVerification.input(String(req.params.sessionId),req.body || {})); }
+  static chromiumComplete(req: Request, res: Response) { return run(res, () => ChromiumVerification.complete(String(req.params.sessionId),who(req))); }
+  static chromiumClose(req: Request, res: Response) { return run(res, () => ChromiumVerification.close(String(req.params.sessionId))); }
+  static async chromiumFrame(req: Request, res: Response) {
+    try { const data=await ChromiumVerification.frame(String(req.params.sessionId)); res.setHeader('Cache-Control','no-store');res.type('image/jpeg').send(data); }
+    catch(error) { res.status(error instanceof BacklinkError ? error.status : 500).json({success:false,error:error instanceof BacklinkError ? error.message : 'Browser frame unavailable.'}); }
+  }
+  static identification(_req: Request, res: Response) { return run(res, () => PublicationIdentification.status()); }
+  static identify(_req: Request, res: Response) { return run(res, () => PublicationIdentification.runDue()); }
   static summary(_req: Request, res: Response) { return run(res, backlinkSummary); }
   static activity(req: Request, res: Response) { return run(res, () => backlinkActivity(Number(req.query.limit) || 100)); }
 
@@ -55,6 +74,37 @@ export class BacklinksController {
     return run(res, async () => {
       const csv = await fs.promises.readFile(path.resolve("data/backlink-additional.csv"), "utf8");
       return BacklinkRegistry.importCsv(csv, who(req), true);
+    });
+  }
+  /** Finds new free sites, then checks each one in the background (read-only form + terms check). */
+  static discoverSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const result = await discoverFreeSites(who(req));
+      if (result.added.length) void checkCandidates(result.added.map((s) => s.id), who(req)).catch(() => undefined);
+      return { ...result, checking: result.added.length > 0 };
+    });
+  }
+  static discovery(_req: Request, res: Response) { return run(res, () => discoveryStatus()); }
+  /** Real published listing links (live mode). ?scope=all also lists submissions still under the site's review. */
+  static publishedLinks(req: Request, res: Response) { return run(res, () => publishedRows(req.query.scope === "all" ? "all" : "live")); }
+  static async publishedExport(req: Request, res: Response) {
+    try {
+      const scope = req.query.scope === "all" ? "all" : "live";
+      const { file } = await publishedXlsx(scope);
+      const name = `tenderhub-${scope === "all" ? "submissions" : "published-links"}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("content-disposition", `attachment; filename="${name}"`);
+      res.setHeader("cache-control", "no-store");
+      res.end(file);
+    } catch {
+      res.status(500).json({ success: false, error: "Export could not be made." });
+    }
+  }
+  static checkFreeSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const ids = Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : undefined;
+      void checkCandidates(ids, who(req)).catch(() => undefined);
+      return { started: true, status: await discoveryStatus() };
     });
   }
   static automationPolicy(req: Request, res: Response) {
@@ -111,14 +161,7 @@ export class BacklinksController {
   static completeEmailVerification(req: Request, res: Response) { return run(res, () => BacklinkMailbox.completeVerification(id(req), who(req))); }
   static checkSession(req: Request, res: Response) { return run(res, () => BacklinkBrowser.checkSession(id(req))); }
   static humanSession(req: Request, res: Response) {
-    // Starts a visible window on the engine host and returns immediately.
-    return run(res, async () => {
-      const siteId = id(req);
-      await BacklinkRegistry.get(siteId);
-      void BacklinkBrowser.openForHuman(siteId, who(req), Number(req.body?.timeout_minutes) || 10)
-        .catch((e) => console.error("[Backlinks] Human session failed:", (e as Error).message.split("\n")[0]));
-      return { started: true, note: "A browser window opened on the engine host. Complete any check and sign in; the session is saved automatically." };
-    });
+    return run(res, async () => ({started:true,...await ChromiumVerification.open(id(req),who(req)),note:'Use Verify in browser on this website row in the dashboard to complete the check and save the session.'}));
   }
 
   // Content
@@ -148,6 +191,7 @@ export class BacklinksController {
     }
   }
   static inspectForm(req: Request, res: Response) { return run(res, () => inspectForm(id(req), typeof req.body?.url === "string" ? req.body.url : undefined, who(req))); }
+  static readPage(req: Request, res: Response) { return run(res, () => readSitePage(id(req), typeof req.body?.url === "string" ? req.body.url : undefined, who(req))); }
   /** Screenshot a test or live run took (only files inside the artifacts folder). */
   static async publicationArtifact(req: Request, res: Response) {
     try {

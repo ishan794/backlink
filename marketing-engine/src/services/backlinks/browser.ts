@@ -1,3 +1,4 @@
+import { identifyVerification, type VerificationIdentification } from "./verification-identification.js";
 import fs from "fs";
 import path from "path";
 import { chromium, Browser, BrowserContext, Page } from "playwright-core";
@@ -104,13 +105,31 @@ export async function settleAfterSubmit(page: Page, successUrlPattern?: string) 
     return;
   }
   await page.waitForFunction(() => !Array.from(document.querySelectorAll("button, input[type=submit]")).some((b) => {
+    if (!(b as HTMLElement).getClientRects().length || getComputedStyle(b).visibility === 'hidden') return false;
+    const spinner = Array.from(b.querySelectorAll('[role="progressbar"], .spinner-border, .spinner-grow, .v-progress-circular, .ant-spin-spinning')).some(e => !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+    if (spinner || b.getAttribute('aria-busy') === 'true') return true;
     const t = ((b as HTMLElement).innerText || (b as HTMLInputElement).value || "").trim();
     return /(\.\.\.|…)$|^(signing|logging|creating|submitting|saving|loading|please wait)/i.test(t);
   }), undefined, { timeout: 25_000, polling: 500 }).catch(() => undefined);
   await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
 }
 
-export async function isSignedIn(page: Page, cfg: LoginConfig, loginUrl: string) {
+/** Only rendered prompts count; scripts and hidden reset dialogs do not. */
+export async function needsVerificationCode(page: Page) {
+  const identified = await identifyVerification(page);
+  return identified.method === 'otp' && identified.confidence === 'high';
+}
+
+function verificationReason(v: VerificationIdentification) {
+  if(v.kind === 'password_reset') return 'Password reset or account recovery is open. Complete recovery before retrying sign-in.';
+  if(v.kind === 'email_verification') return 'The site requires email confirmation (' + v.method + '). Check the connected account mailbox.';
+  if(v.kind === 'login_otp') return 'The site requires a login verification code (' + v.channel + '). Complete this verification to continue.';
+  return 'Code instructions are visible, but an active verification form could not be confirmed. Wait for the page or inspect the browser.';
+}
+const verificationChallenge = (v: VerificationIdentification) => v.kind === 'login_otp' ? 'two_factor' : v.kind === 'ambiguous' ? 'verification_unknown' : v.kind;
+
+export async function isSignedIn(page: Page, cfg: LoginConfig, loginUrl: string, identified?: VerificationIdentification) {
+  if((identified || await identifyVerification(page)).kind !== 'none') return false;
   if (cfg.success_selector && await page.locator(cfg.success_selector).first().isVisible().catch(() => false)) return true;
   if (cfg.success_url_pattern && new RegExp(cfg.success_url_pattern, "i").test(page.url())) return true;
   const passwordVisible = await page.locator(cfg.password_selector || DEFAULT_PASSWORD).first().isVisible().catch(() => false);
@@ -145,6 +164,8 @@ export class BacklinkBrowser {
     let detail = "";
     let challenge = "none";
     let screenshot: string | null = null;
+    let identification: VerificationIdentification | null = null;
+    let observedChallenge = false;
     const browser = await launchBrowser(true);
     try {
       const context = await newSiteContext(browser, siteId);
@@ -153,10 +174,13 @@ export class BacklinkBrowser {
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
 
       let check = await pageChallenge(page);
+      observedChallenge = true;
+      identification = await identifyVerification(page);
       if (response && response.status() >= 500) { outcome = "error"; detail = `Login page returned HTTP ${response.status()}.`; }
       else if (check.outcome === "blocked") { outcome = "blocked"; challenge = check.challenge; detail = check.reason; }
       else if (check.challenge !== "none") { outcome = "needs_human"; challenge = check.challenge; detail = check.reason; }
-      else if (await isSignedIn(page, cfg, loginUrl)) { outcome = "success"; detail = "Already signed in with the saved session."; }
+      else if (identification.kind !== 'none') { outcome = identification.kind === 'ambiguous' ? 'error' : 'needs_human'; challenge = verificationChallenge(identification); detail = verificationReason(identification); }
+      else if (await isSignedIn(page, cfg, loginUrl, identification)) { outcome = "success"; detail = "Already signed in with the saved session."; }
       else {
         const user = page.locator(cfg.username_selector || DEFAULT_USERNAME).first();
         if (!await user.isVisible().catch(() => false)) {
@@ -183,11 +207,12 @@ export class BacklinkBrowser {
             await settleAfterSubmit(page, cfg.success_url_pattern);
 
             check = await pageChallenge(page);
-            const needs2fa = /two[- ]factor|verification code|one[- ]time (pass)?code|otp|check your (email|phone)/i.test(await page.content().catch(() => ""));
+            identification = await identifyVerification(page);
             if (check.challenge !== "none") { outcome = "needs_human"; challenge = check.challenge; detail = `After submit: ${check.reason}`; }
-            else if (cfg.failure_selector && await page.locator(cfg.failure_selector).first().isVisible().catch(() => false)) { outcome = "failed"; detail = "The site rejected the credentials."; }
-            else if (await isSignedIn(page, cfg, loginUrl)) { outcome = "success"; detail = "Signed in."; }
-            else if (needs2fa) { outcome = "needs_human"; challenge = "two_factor"; detail = "The site asks for a verification code. Complete it in a human session."; }
+            else if (await submit.locator('[role="progressbar"], .spinner-border, .spinner-grow, .v-progress-circular, .ant-spin-spinning').first().isVisible().catch(() => false) || await submit.getAttribute('aria-busy', { timeout: 300 }).catch(() => null) === 'true') { outcome = "error"; detail = "The site's login request is still loading; sign-in could not be confirmed. This is not an OTP prompt or a confirmed password rejection."; }
+            else if (cfg.failure_selector && await page.locator(cfg.failure_selector).first().isVisible().catch(() => false)) { outcome = "failed"; detail = "The site refused sign-in: " + (await page.locator(cfg.failure_selector).first().innerText().catch(() => "Credentials not accepted.")).slice(0,300); }
+            else if (identification.kind !== "none") { outcome = identification.kind === "ambiguous" ? "error" : "needs_human"; challenge = verificationChallenge(identification); detail = verificationReason(identification); }
+            else if (await isSignedIn(page, cfg, loginUrl, identification)) { outcome = "success"; detail = "Signed in."; }
             else { outcome = "failed"; detail = "Still on the login page after submitting; credentials were not accepted or the page needs configuration."; }
           }
         }
@@ -207,12 +232,12 @@ export class BacklinkBrowser {
     await record(siteId, outcome, detail, egressIp, duration, challenge);
     const status = outcome === "success" ? "success" : outcome === "needs_human" ? "needs_human" : outcome === "blocked" ? "blocked" : outcome === "failed" ? "failed" : "error";
     await execute(
-      `UPDATE backlink_sites SET login_status = ?, challenge_status = CASE WHEN ? != 'none' THEN ? ELSE challenge_status END,
+      `UPDATE backlink_sites SET login_status = ?, challenge_status = CASE WHEN ? THEN ? ELSE challenge_status END,
          account_status = CASE WHEN ? = 'success' THEN 'active' ELSE account_status END,
          last_verified_at = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-      [status, challenge, challenge, outcome, sqlNow(), outcome === "success" ? null : detail, siteId]);
-    await logActivity("backlink_site", siteId, "LOGIN_TESTED", actor, { outcome, challenge, duration_ms: duration });
-    return { site_id: siteId, outcome, challenge, detail, duration_ms: duration, egress_ip: egressIp, screenshot };
+      [status, observedChallenge ? 1 : 0, challenge, outcome, sqlNow(), outcome === "success" ? null : detail, siteId]);
+    await logActivity("backlink_site", siteId, "LOGIN_TESTED", actor, { outcome, challenge, identification, duration_ms: duration });
+    return { site_id: siteId, outcome, challenge, detail, duration_ms: duration, egress_ip: egressIp, screenshot, identification };
   }
 
   /** Is the saved session still signed in? Expired sessions ask for re-authentication. */

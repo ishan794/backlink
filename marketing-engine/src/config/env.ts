@@ -64,6 +64,7 @@ export const CONFIG = {
   // Backlink distribution engine. "test" (default) runs probes, login checks
   // and monitoring for real but never submits content; "live" may submit.
   BACKLINK_MODE: (process.env.BACKLINK_MODE === "live" ? "live" : "test") as "test" | "live",
+  BACKLINK_DISCOVERY_ENABLED: process.env.BACKLINK_DISCOVERY_ENABLED === "true",
   // Dedicated key (32+ chars) sealing third-party site credentials and
   // browser sessions. No fallback to any other secret.
   BACKLINK_CREDENTIAL_KEY: process.env.BACKLINK_CREDENTIAL_KEY || "",

@@ -161,7 +161,7 @@ export function migrateBacklinkSchema(db: Database) {
 
   // Additive columns for account registration (added after the first release).
   const cols = (db.exec("PRAGMA table_info(backlink_sites)")[0]?.values || []).map((r) => String(r[1]));
-  const add: Array<[string, string]> = [["register_config_json", "TEXT"], ["auto_register_confirmed_by", "VARCHAR(128)"], ["auto_register_confirmed_at", "DATETIME"]];
+  const add: Array<[string, string]> = [["register_config_json", "TEXT"], ["auto_register_confirmed_by", "VARCHAR(128)"], ["auto_register_confirmed_at", "DATETIME"], ["dashboard_url", "TEXT"]];
   for (const [col, def] of add) if (!cols.includes(col)) db.run(`ALTER TABLE backlink_sites ADD COLUMN ${col} ${def}`);
 
   // Gmail mailboxes that receive account verification emails (app password sealed).
@@ -230,8 +230,39 @@ export function migrateBacklinkSchema(db: Database) {
   db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_backlink_daily_design ON backlink_daily_posters (design_key) WHERE design_key IS NOT NULL");
   db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_backlink_daily_image ON backlink_daily_posters (image_hash) WHERE image_hash IS NOT NULL");
 
+  // Free-site finder: every catalog run and every candidate it added, with the
+  // automatic read-only check (form + terms) so the dashboard can show the process.
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_discovery_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor VARCHAR(120),
+    source TEXT,
+    status VARCHAR(16) NOT NULL DEFAULT 'running',
+    scanned INTEGER NOT NULL DEFAULT 0,
+    matched INTEGER NOT NULL DEFAULT 0,
+    already_known INTEGER NOT NULL DEFAULT 0,
+    added INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS backlink_discovery_candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER,
+    site_id INTEGER NOT NULL UNIQUE,
+    evidence TEXT,
+    stage VARCHAR(16) NOT NULL DEFAULT 'added',
+    page_challenge VARCHAR(40),
+    form_count INTEGER,
+    field_count INTEGER,
+    terms_url TEXT,
+    terms_flags TEXT,
+    verdict VARCHAR(24),
+    verdict_reason TEXT,
+    checked_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
   // Remove rows left behind by site deletions before cascades were explicit.
-  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_schedule_runs"]) {
+  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_schedule_runs", "backlink_discovery_candidates"]) {
     db.run(`DELETE FROM ${table} WHERE site_id NOT IN (SELECT id FROM backlink_sites)`);
   }
   db.run("DELETE FROM backlink_credentials WHERE site_id IS NOT NULL AND site_id NOT IN (SELECT id FROM backlink_sites)");

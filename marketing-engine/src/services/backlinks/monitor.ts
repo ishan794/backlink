@@ -96,14 +96,19 @@ export class BacklinkMonitor {
       await execute("UPDATE backlink_sites SET link_rel = ?, link_rel_verified = 1, link_rel_evidence = ?, backlink_availability = 'yes', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         [found.classification === "dofollow" ? "dofollow" : "nofollow", link.page_url, link.site_id]);
     }
-    if (wasLive && status === "LOST") await logActivity("backlink_link", linkId, "LINK_LOST", "SYSTEM", { url: link.page_url, http });
+    if (!wasLive && status === "LIVE") await logActivity("backlink_link", linkId, "LINK_ACTIVE", "SYSTEM", { url: link.page_url, siteId: link.site_id });
+    if (wasLive && status === "LOST") await logActivity("backlink_link", linkId, "LINK_LOST", "SYSTEM", { url: link.page_url, siteId: link.site_id, http });
     return queryOne("SELECT * FROM backlink_links WHERE id = ?", [linkId]);
   }
 
   /** Re-check links not checked in the last `olderThanHours`. */
   static async runDue(limit = 25, olderThanHours = 24) {
     const cutoff = sqlTime(new Date(Date.now() - olderThanHours * 3_600_000));
-    const due = await queryAll<{ id: number }>("SELECT id FROM backlink_links WHERE last_checked_at IS NULL OR last_checked_at < ? ORDER BY last_checked_at LIMIT ?", [cutoff, Math.min(limit, 200)]);
+    const recoveryCutoff = sqlTime(new Date(Date.now() - 3_600_000));
+    const due = await queryAll<{ id: number }>(`SELECT id FROM backlink_links
+      WHERE last_checked_at IS NULL OR last_checked_at < ?
+        OR (first_seen_at IS NOT NULL AND status IN ('LOST','UNVERIFIABLE') AND last_checked_at < ?)
+      ORDER BY last_checked_at LIMIT ?`, [cutoff, recoveryCutoff, Math.min(limit, 200)]);
     const results = [];
     for (const d of due) results.push(await this.check(d.id));
     return { checked: results.length, results };
