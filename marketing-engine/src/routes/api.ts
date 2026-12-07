@@ -40,6 +40,7 @@ router.post("/backlinks/verification/sessions/:sessionId/complete", BacklinksCon
 router.delete("/backlinks/verification/sessions/:sessionId", BacklinksController.chromiumClose);
 router.post("/backlinks/bulk/start", BacklinksController.bulkStart);
 router.get("/backlinks/bulk/status", BacklinksController.bulkStatus);
+router.get("/backlinks/bulk/targets", BacklinksController.bulkTargets);
 router.get("/backlinks/summary", BacklinksController.summary);
 router.get("/backlinks/activity", BacklinksController.activity);
 router.get("/backlinks/sites", BacklinksController.sites);

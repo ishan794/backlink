@@ -30,17 +30,19 @@ export class BacklinkBulk {
     await this.initialize();
     if(CONFIG.BACKLINK_MODE!=='live')throw new BacklinkError('Live mode is required for a bulk submission run.',409);
     if(!approve && !checkOnly)throw new BacklinkError('This live batch requires approval to create and submit the generated TenderHub posts.');
-    if(!Number.isInteger(count)||count<1||count>100)throw new BacklinkError('Choose between 1 and 100 candidate sites.');
+    if(!Number.isInteger(count)||count<1||count>500)throw new BacklinkError('Choose between 1 and 500 websites.');
     if(this.creating)throw new BacklinkError('A bulk run is being created.',409);
     this.creating=true;
     try {
       const existing=await queryOne<any>("SELECT id FROM backlink_bulk_runs WHERE status IN ('queued','running') ORDER BY id DESC LIMIT 1");
       if(existing)return this.status(existing.id);
       const selected=selectedIds ? [...new Set(selectedIds)] : null;
-      if(selected && (!selected.length || selected.length>100 || selected.some(id=>!Number.isSafeInteger(id)||id<1)))throw new BacklinkError('Choose 1 to 100 valid candidate sites.');
-      const sites=selected ? await queryAll<{site_id:number}>(`SELECT c.site_id FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id=c.site_id WHERE c.site_id IN (${selected.map(()=>'?').join(',')}) ORDER BY c.id`,selected) : await queryAll<{site_id:number}>(`SELECT c.site_id FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id=c.site_id ORDER BY c.id LIMIT ?`,[count]);
-      if(selected && sites.length!==selected.length)throw new BacklinkError('Every selected website must be a current finder candidate.');
-      if(!sites.length)throw new BacklinkError('No free-site candidates are available.');
+      if(selected && (!selected.length || selected.length>500 || selected.some(id=>!Number.isSafeInteger(id)||id<1)))throw new BacklinkError('Choose 1 to 500 valid websites.');
+      const sites=selected ? await queryAll<{site_id:number}>(`SELECT s.id AS site_id FROM backlink_sites s WHERE s.id IN (${selected.map(()=>'?').join(',')}) AND NOT EXISTS
+        (SELECT 1 FROM backlink_links l WHERE l.site_id=s.id AND l.status='LIVE') ORDER BY s.id`,selected) : await queryAll<{site_id:number}>(`SELECT c.site_id FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id=c.site_id WHERE NOT EXISTS
+        (SELECT 1 FROM backlink_links l WHERE l.site_id=s.id AND l.status='LIVE') ORDER BY c.id LIMIT ?`,[count]);
+      if(selected && sites.length!==selected.length)throw new BacklinkError('Every selected website must exist and have no verified live link. Refresh the unpublished list.');
+      if(!sites.length)throw new BacklinkError('No unpublished websites are available.');
       const ids=sites.map(s=>s.site_id);
       const run=await execute('INSERT INTO backlink_bulk_runs (actor,target_ids_json,requested_count,approve_content) VALUES (?,?,?,?)',[actor,JSON.stringify(ids),selected?.length||count,checkOnly?0:1]);
       await this.ensureItems(run.lastInsertRowid,ids);
@@ -48,6 +50,37 @@ export class BacklinkBulk {
       void this.tick().catch(()=>undefined);
       return this.status(run.lastInsertRowid);
     } finally {this.creating=false;}
+  }
+  /** Every site without a currently verified live TenderHub link, including older sites and submissions under review. */
+  static async targets() {
+    const rows=await queryAll<any>(`SELECT s.id AS site_id,s.name,s.domain,s.url,s.enabled,s.automation_policy,s.automation_confirmed_by,s.publishing_capability,
+      s.publish_config_json IS NOT NULL AND s.publish_config_json != '' AS has_form_mapping,s.last_error,
+      c.verdict,c.verdict_reason,c.stage AS candidate_stage,
+      (SELECT p.id FROM backlink_publications p WHERE p.site_id=s.id AND p.mode='live' ORDER BY p.id DESC LIMIT 1) AS publication_id,
+      (SELECT p.status FROM backlink_publications p WHERE p.site_id=s.id AND p.mode='live' ORDER BY p.id DESC LIMIT 1) AS publication_status,
+      (SELECT l.status FROM backlink_links l WHERE l.site_id=s.id ORDER BY l.id DESC LIMIT 1) AS link_status
+      FROM backlink_sites s LEFT JOIN backlink_discovery_candidates c ON c.site_id=s.id
+      WHERE NOT EXISTS (SELECT 1 FROM backlink_links live WHERE live.site_id=s.id AND live.status='LIVE') ORDER BY s.id`);
+    const sites=rows.map(r=>{
+      const configured=!!r.enabled && !!r.automation_confirmed_by && (r.automation_policy==='api'||r.automation_policy==='browser_permitted'&&!!r.has_form_mapping) && r.verdict!=='blocked';
+      const status=r.link_status && ['LOST','UNVERIFIABLE','NOT_FOUND'].includes(r.link_status)?'link_recheck'
+        :r.publication_status==='SUBMITTED_PENDING_REVIEW'?'awaiting_review'
+        :r.publication_status==='PUBLISHED'?'verify_listing'
+        :['NEEDS_REVIEW','NEEDS_HUMAN'].includes(r.publication_status)?'needs_person'
+        :['QUEUED','RETRY','PUBLISHING'].includes(r.publication_status)?'in_queue'
+        :!r.enabled||r.verdict==='blocked'?'blocked'
+        :configured?'ready':'needs_setup';
+      const reason=status==='awaiting_review'?'Submitted; waiting for the site to approve the listing and provide its public URL.'
+        :status==='link_recheck'?`Tracked listing is ${r.link_status}; recheck the link before creating another submission.`
+        :status==='verify_listing'?'Submission recorded; verify the public TenderHub link.'
+        :status==='needs_person'?'Existing attempt needs a person before another submission.'
+        :status==='in_queue'?'An existing live publication is queued or being processed.'
+        :status==='ready'?'Publisher configured; no live submission or verified link is recorded.'
+        :r.verdict_reason||r.last_error||(!r.enabled?'Website is disabled.':'Review the free plan, site rules and publisher mapping.');
+      return {site_id:r.site_id,name:r.name,domain:r.domain,url:r.url,status,reason,publication_id:r.publication_id,publication_status:r.publication_status,link_status:r.link_status,configured,has_form_mapping:!!r.has_form_mapping};
+    });
+    const counts:Record<string,number>={total:sites.length};for(const s of sites)counts[s.status]=(counts[s.status]||0)+1;
+    return {sites,counts};
   }
   private static async ensureItems(runId:number,ids:number[]) {
     for(const id of ids)await execute(`INSERT OR IGNORE INTO backlink_bulk_items (run_id,site_id,site_name,domain)

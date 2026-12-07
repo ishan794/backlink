@@ -20,6 +20,7 @@ test('selected bulk run publishes only permitted live content, skips duplicates,
  await db.execute('CREATE TABLE IF NOT EXISTS backlink_discovery_candidates (id INTEGER PRIMARY KEY AUTOINCREMENT,site_id INTEGER UNIQUE,stage TEXT,verdict TEXT,verdict_reason TEXT)');
  for(const [i,s] of sites.entries())await db.execute("INSERT INTO backlink_discovery_candidates (site_id,stage,verdict,verdict_reason) VALUES (?,'checked',?,?)",[s.id,i===2?'blocked':'ready_to_map',i===2?'CAPTCHA requires a person':'Form mapping needs confirmation']);
  const existing=await content(sites[0].id,'APPROVED');await db.execute("INSERT INTO backlink_publications (site_id,content_id,mode,status,idempotency_key) VALUES (?,?,'live','SUBMITTED_PENDING_REVIEW','existing')",[sites[0].id,existing.id]);
+ const before=await B.targets();assert.equal(before.counts.total,4);assert.equal(before.sites.find(x=>x.site_id===sites[0].id).status,'awaiting_review');assert.equal(before.sites.find(x=>x.site_id===sites[1].id).status,'ready');
  const draft=await content(sites[3].id,'APPROVED');const dry=await db.execute("INSERT INTO backlink_publications (site_id,content_id,mode,status,idempotency_key) VALUES (?,?,'test','QUEUED','dry-existing')",[sites[3].id,draft.id]);
  await assert.rejects(()=>B.start(4,false,'test'),e=>e.status===400);
  let run=await B.start(4,true,'test',sites.map(s=>s.id));assert.equal(run.run.requested_count,4);const s=await finish();
@@ -27,7 +28,14 @@ test('selected bulk run publishes only permitted live content, skips duplicates,
  assert.equal((await db.queryOne('SELECT status FROM backlink_publications WHERE id=?',[dry.lastInsertRowid])).status,'QUEUED');
  await assert.rejects(()=>B.start(1,true,'test',[9999]),e=>e.status===400);
  await B.start(1,false,'test',[sites[2].id],true);assert.equal((await finish()).run.action,'check_only');assert.equal(published,1);
- await B.start(1,true,'test',[sites[1].id]);assert.equal((await finish()).counts.already_submitted,1);assert.equal(published,1);process.exit(0);
+ await B.start(1,true,'test',[sites[1].id]);assert.equal((await finish()).counts.already_submitted,1);assert.equal(published,1);
+ const legacy=await R.create({name:'Older site',url:'https://older.example',enabled:false},'test');
+ assert.equal((await B.targets()).sites.some(x=>x.site_id===legacy.id),true);
+ await B.start(1,true,'test',[legacy.id]);assert.equal((await finish()).counts.blocked,1);
+ await db.execute("INSERT INTO backlink_links (site_id,page_url,status) VALUES (?,?,'LIVE')",[sites[0].id,'https://existing.example/tenderhub']);
+ assert.equal((await B.targets()).sites.some(x=>x.site_id===sites[0].id),false);
+ await assert.rejects(()=>B.start(1,true,'test',[sites[0].id]),/verified live link/);
+ process.exit(0);
  })().catch(e=>{console.error(e.stack);process.exit(1)});`;
  const r=spawnSync(process.execPath,['-e',script],{encoding:'utf8',timeout:60000});assert.equal(r.status,0,r.stderr);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}

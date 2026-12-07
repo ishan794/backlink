@@ -44,6 +44,7 @@ const run = async (res: Response, task: () => Promise<unknown>) => {
 export class BacklinksController {
   static bulkStart(req: Request,res: Response){return run(res,()=>BacklinkBulk.start(Number(req.body?.count ?? 54),req.body?.approve_content===true,who(req),Array.isArray(req.body?.site_ids)?req.body.site_ids.map(Number):undefined,req.body?.action==='check_only'));}
   static bulkStatus(_req: Request,res: Response){return run(res,()=>BacklinkBulk.status());}
+  static bulkTargets(_req: Request,res: Response){return run(res,()=>BacklinkBulk.targets());}
   static chromiumCheck(req: Request, res: Response) { return run(res, () => ChromiumVerification.check(id(req),who(req))); }
   static chromiumOpen(req: Request, res: Response) { return run(res, () => ChromiumVerification.open(id(req),who(req))); }
   static chromiumStatus(req: Request, res: Response) { return run(res, () => ChromiumVerification.status(String(req.params.sessionId))); }

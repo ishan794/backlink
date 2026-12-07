@@ -291,7 +291,6 @@
     const d = await api("GET", "/discovery");
     const run = d.runs[0]; const sm = d.summary;
     const checked = sm.candidates - sm.waiting_check;
-    renderBulkPicker(d.candidates);
     $("#finder-steps").replaceChildren(
       step(1, "Read catalog", run ? fmt(run.scanned) + " directories" : "—", "Public free-directory catalog (submitmystartup.com)", d.finding ? "active" : run ? "done" : ""),
       step(2, "Apply rules", run ? fmt(run.matched) + " matched" : "—", "Free, no CAPTCHA or badge, global or Sri Lanka", d.finding ? "active" : run ? "done" : ""),
@@ -355,7 +354,7 @@
   }
 
   async function refresh() {
-    try { await Promise.all([loadStatus(), loadMailboxes(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulk()]); }
+    try { await Promise.all([loadStatus(), loadMailboxes(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulkTargets(), loadBulk()]); }
     catch (e) { if (e.message !== "Forbidden") result("Refresh", e.message, true); }
     finally { renderStats(); }
   }
@@ -561,24 +560,24 @@
 
 
   let bulkTimer=null, bulkSelected=null, bulkCandidates=[], bulkChoosing=false, bulkActive=false;
-  function bulkConfigured(c){return c.automated && (c.automation_policy==="api" || c.has_form_mapping) && c.verdict!=="blocked";}
-  function bulkReady(c){return bulkConfigured(c) && !c.has_live_submission;}
-  function selectBulkDefault(){bulkSelected=new Set(($("#bulk-task").value==="publish"?bulkCandidates.filter(bulkReady):bulkCandidates).slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);}
-  function selectedBulkCount(){const n=bulkSelected?.size||0;$("#bulk-selected-count").textContent=n+" websites selected";$("#bulk-start").disabled=!n||bulkActive;}
-  function renderBulkPicker(candidates){
-    const ordered=[...candidates].sort((a,b)=>a.id-b.id);
-    bulkCandidates=ordered;
-    if(bulkSelected===null)bulkSelected=new Set(($("#bulk-task").value==="publish"?ordered.filter(bulkReady):ordered).slice(0,100).map(c=>c.site_id));
-    const known=new Set(ordered.map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>known.has(id)));
-    const ready=ordered.filter(bulkReady).length,already=ordered.filter(c=>bulkConfigured(c)&&c.has_live_submission).length;
+  const BULK_ORDER={ready:0,in_queue:1,awaiting_review:2,verify_listing:3,link_recheck:4,needs_person:5,needs_setup:6,blocked:7};
+  function bulkReady(c){return c.status==="ready";}
+  function visibleBulkCandidates(){const q=$("#bulk-filter").value.trim().toLowerCase(),status=$("#bulk-state-filter").value;return bulkCandidates.filter(c=>(status==="all"||c.status===status)&&(!q||`${c.name} ${c.domain}`.toLowerCase().includes(q)));}
+  function selectBulkDefault(){bulkSelected=new Set(($("#bulk-task").value==="publish"?bulkCandidates.filter(bulkReady):bulkCandidates).map(c=>c.site_id));renderBulkPicker();}
+  function selectedBulkCount(){const n=bulkSelected?.size||0;$("#bulk-selected-count").textContent=n+" websites selected";$("#bulk-start").disabled=!n||n>500||bulkActive;}
+  function renderBulkPicker(){
+    const shown=visibleBulkCandidates();
+    const ready=bulkCandidates.filter(bulkReady).length,review=bulkCandidates.filter(c=>c.status==="awaiting_review").length;
     $("#bulk-guidance").textContent=$("#bulk-task").value==="publish"
-      ?`${ready} of ${ordered.length} candidates can be queued for a new live submission. ${already} configured sites already have a live submission. The others require setup or a person; selecting them records the blocker but cannot publish them.`
-      :`Checking ${ordered.length} candidates reads site rules and forms. It does not submit a listing.`;
-    $("#bulk-sites").replaceChildren(...ordered.map(c=>el("label",{class:"bulk-choice"},
-      el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);selectedBulkCount();}}),
-      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+(c.has_live_submission?"Already submitted":bulkReady(c)?"Publisher configured":c.verdict_reason||c.verdict||"Site check needed"))))));
+      ?`${bulkCandidates.length} sites have no verified live link: ${ready} can start a new live submission, ${review} are already submitted and await site review. Others need setup, verification or a person.`
+      :`Checking selected sites reads site rules and forms. It does not create another submission.`;
+    $("#bulk-list-count").textContent=`Showing ${shown.length} of ${bulkCandidates.length} unpublished websites. ${bulkSelected.size} selected across all filters.`;
+    $("#bulk-sites").replaceChildren(...shown.map(c=>el("label",{class:"bulk-choice"},
+      el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);renderBulkPicker();}}),
+      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+c.status.replaceAll("_"," ")),el("span",{class:"sub"},c.reason),c.publication_id?el("a",{href:"#posts"},"View submission #"+c.publication_id):null))));
     selectedBulkCount();
   }
+  async function loadBulkTargets(){const d=await api("GET","/bulk/targets");bulkCandidates=d.sites.sort((a,b)=>(BULK_ORDER[a.status]??9)-(BULK_ORDER[b.status]??9)||a.name.localeCompare(b.name));if(bulkSelected===null)bulkSelected=new Set(bulkCandidates.filter(bulkReady).map(c=>c.site_id));else{const known=new Set(bulkCandidates.map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>known.has(id)));}renderBulkPicker();}
   function bulkSteps(item,checkOnly){
     const stopped=["blocked","needs_setup","failed","needs_review"].includes(item.status);
     const checkComplete=!!item.content_id||!!item.publication_id||["checked","submitted","published","already_submitted"].includes(item.status);
@@ -605,9 +604,11 @@
     if(d.active||d.items.some(i=>i.publication_status==="SUBMITTED_PENDING_REVIEW"))bulkTimer=setTimeout(()=>void loadBulk().catch(()=>{}),d.active?4000:30000);
   }
   $("#bulk-task").addEventListener("change",selectBulkDefault);
-  $("#bulk-select-ready").addEventListener("click",()=>{bulkSelected=new Set(bulkCandidates.filter(bulkReady).slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);});
-  $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-task").value="check_only";bulkSelected=new Set(bulkCandidates.slice(0,100).map(c=>c.site_id));renderBulkPicker(bulkCandidates);});
-  $("#bulk-select-none").addEventListener("click",()=>{bulkSelected.clear();$("#bulk-sites").querySelectorAll("input").forEach(input=>input.checked=false);selectedBulkCount();});
+  $("#bulk-filter").addEventListener("input",renderBulkPicker);
+  $("#bulk-state-filter").addEventListener("change",renderBulkPicker);
+  $("#bulk-select-ready").addEventListener("click",()=>{bulkSelected=new Set(bulkCandidates.filter(bulkReady).map(c=>c.site_id));renderBulkPicker();});
+  $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-task").value="check_only";bulkSelected=new Set(visibleBulkCandidates().map(c=>c.site_id));renderBulkPicker();});
+  $("#bulk-select-none").addEventListener("click",()=>{bulkSelected.clear();renderBulkPicker();});
   $("#bulk-new").addEventListener("click",()=>{bulkChoosing=true;$("#bulk-select").hidden=false;$("#bulk-progress").hidden=true;selectedBulkCount();});
   $("#bulk-start").addEventListener("click",e=>run("Start selected automation",async()=>{
     const action=$("#bulk-task").value;
