@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>TenderHub Backlinks — Admin</title>
+<link rel="stylesheet" href="/backlinks-admin.css">
+<script src="/backlinks-admin.js" defer></script>
+</head>
+<body class="locked">
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">T</span><span class="wordmark">tenderhub</span>
+    <span class="chip chip-accent">Admin</span><span class="chip">BACKLINKS</span>
+  </div>
+  <label class="search" aria-label="Search websites">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="top-search" type="search" placeholder="Search websites by name, domain or category…" autocomplete="off">
+    <kbd>ctrl K</kbd>
+  </label>
+  <div class="top-right">
+    <span id="mode-ind" class="mode-ind" hidden>● Test</span>
+    <button id="lock" class="ghost" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      Lock
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="Sections">
+    <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg><span>Overview</span></a>
+    <a href="#websites" data-nav="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.5 3.5 5.3 3.5 8.5s-1.1 6-3.5 8.5c-2.4-2.5-3.5-5.3-3.5-8.5s1.1-6 3.5-8.5Z"/></svg><span>Websites</span></a>
+    <a href="#automation" data-nav="automation" title="Today's automation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h4M8 16h3m3-2 2 2 4-5"/></svg><span>Run</span></a>
+      <a href="#finder" data-nav="finder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg><span>Finder</span></a>
+    <a href="#daily" data-nav="daily"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg><span>Daily</span></a>
+    <a href="#posts" data-nav="posts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="m20 15-4.5-4.5L6 20"/></svg><span>Posts</span></a>
+    <a href="#accounts" data-nav="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-3.9 3.8-6 7.5-6s6.7 2.1 7.5 6"/></svg><span>Accounts</span></a>
+    <a href="#activity" data-nav="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-6.5 4 13 2.5-6.5h4"/></svg><span>Activity</span></a>
+  </nav>
+
+  <nav class="subnav" aria-label="Section list">
+    <div class="subnav-head">
+      <strong id="subnav-title">Overview</strong>
+      <p id="subnav-desc" class="muted">Backlink engine health, today's posters and recent activity.</p>
+    </div>
+    <p class="subnav-group">Backlinks</p>
+    <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>Overview</a>
+    <a href="#websites" data-nav="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.5 3.5 5.3 3.5 8.5s-1.1 6-3.5 8.5c-2.4-2.5-3.5-5.3-3.5-8.5s1.1-6 3.5-8.5Z"/></svg>Websites<span id="nav-count-sites" class="badge"></span></a>
+    <a href="#automation" data-nav="automation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h4M8 16h3m3-2 2 2 4-5"/></svg>Today's automation<span id="nav-count-bulk" class="badge"></span></a>
+    <a href="#finder" data-nav="finder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>Free-site finder<span id="nav-count-finder" class="badge"></span></a>
+    <a href="#daily" data-nav="daily"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>Daily posters</a>
+    <a href="#posts" data-nav="posts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="m20 15-4.5-4.5L6 20"/></svg>Posts &amp; published</a>
+    <p class="subnav-group">Setup</p>
+    <a href="#accounts" data-nav="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-3.9 3.8-6 7.5-6s6.7 2.1 7.5 6"/></svg>Accounts</a>
+    <a href="#activity" data-nav="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-6.5 4 13 2.5-6.5h4"/></svg>Activity</a>
+    <p class="subnav-group">Work queues</p>
+    <a href="#websites" id="nav-needs-person" data-queue="needs-person"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>Needs a person<span id="nav-count-needs" class="badge warn"></span></a>
+  </nav>
+
+  <main>
+  <section id="unlock" class="card narrow">
+    <div class="unlock-logo" aria-hidden="true"><span class="logo">T</span></div>
+    <h2>Unlock backlink admin</h2>
+    <p class="muted">Enter the engine key (Kubernetes secret <code>backlink-engine-secrets</code> → <code>MARKETING_API_KEY</code>). It is kept only in this browser tab.</p>
+    <form id="unlock-form">
+      <label>Engine key <input id="key" type="password" autocomplete="off" required></label>
+      <button type="submit">Unlock</button>
+      <p id="unlock-error" class="error"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <!-- ===== Overview ===== -->
+    <div class="page" data-section="overview">
+      <div class="page-head">
+        <div>
+          <h1>Backlink engine</h1>
+          <p class="page-sub">TenderHub Sri Lanka <span class="dot-sep">·</span> Asia/Colombo <span class="dot-sep">·</span> <span class="live-dot">●</span> Live from engine database</p>
+        </div>
+        <div class="page-actions">
+          <button id="ov-discover" type="button" class="ghost">Find free sites</button>
+          <button id="ov-run" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Make today's posters now</button>
+        </div>
+      </div>
+      <div id="status" class="status"></div>
+
+      <div class="stats">
+        <a class="stat" href="#websites"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.5 3.5 5.3 3.5 8.5s-1.1 6-3.5 8.5c-2.4-2.5-3.5-5.3-3.5-8.5s1.1-6 3.5-8.5Z"/></svg>Websites</div><div id="st-sites" class="stat-num">—</div><div id="st-sites-cap" class="stat-cap"></div></a>
+        <a class="stat" href="#websites"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 5 6.5v5c0 4.3 3 7.7 7 9 4-1.3 7-4.7 7-9v-5l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>Automatable</div><div id="st-auto" class="stat-num">—</div><div class="stat-cap">Official API or permitted form</div></a>
+        <a class="stat" href="#daily"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Eligible today</div><div id="st-eligible" class="stat-num">—</div><div id="st-eligible-cap" class="stat-cap"></div></a>
+        <a class="stat" href="#daily"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="m20 15-4.5-4.5L6 20"/></svg>Posters made today</div><div id="st-posters" class="stat-num">—</div><div id="st-posters-cap" class="stat-cap"></div></a>
+        <a class="stat" href="#posts"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4 9.5 14.5M20 4l-6.5 16-4-5.5L4 10.5 20 4Z"/></svg>Submitted, site reviewing</div><div id="st-submitted" class="stat-num">—</div><div id="st-submitted-cap" class="stat-cap"></div></a>
+        <a class="stat" href="#posts"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>Live verified backlinks</div><div id="st-live" class="stat-num">—</div><div id="st-live-cap" class="stat-cap"></div></a>
+        <a class="stat" href="#websites" id="st-needs-link"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>Sites needing a person</div><div id="st-needs" class="stat-num">—</div><div class="stat-cap">Sign-in, CAPTCHA or Cloudflare</div></a>
+        <a class="stat" href="#finder" id="st-free-link"><div class="stat-label"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>Free-site candidates</div><div id="st-free" class="stat-num">—</div><div class="stat-cap">From “Find free sites”, need review</div></a>
+      </div>
+
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Today's daily posters</h2><a href="#daily" class="card-link">Schedule ↗</a></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Today</th><th>Website</th><th>Status</th><th>Detail</th></tr></thead><tbody id="ov-today"></tbody></table></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Recent activity</h2><a href="#activity" class="card-link">All activity ↗</a></div>
+          <ol id="ov-activity" class="log"></ol>
+        </section>
+      </div>
+    </div>
+
+    <!-- ===== Websites ===== -->
+    <div class="page" data-section="websites" hidden>
+      <div class="page-head"><div><h1>Websites</h1><p class="page-sub">Every backlink website, its security, sign-in and publishing permission.</p></div></div>
+      <section class="card">
+        <div class="toolbar">
+          <input id="filter" placeholder="Filter by name, domain or category">
+          <label class="inline"><input id="needs-person" type="checkbox"> Needs a person</label>
+          <label class="inline"><input id="with-cred" type="checkbox"> Has credential</label>
+          <span id="count" class="muted"></span>
+          <span class="spacer"></span>
+          <button id="add-site-btn" class="ghost">Add website</button>
+          <button id="refresh" class="ghost">Refresh</button>
+          <button id="import-additional" class="ghost">Add researched websites</button>
+          <button id="discover-sites" class="ghost">Find free sites</button>
+        </div>
+        <form id="add-site-form" class="inline-form" hidden autocomplete="off">
+          <input name="name" placeholder="Name" required>
+          <input name="url" placeholder="https://site" required>
+          <input name="login_url" placeholder="Login URL (optional)">
+          <input name="registration_url" placeholder="Sign-up URL (optional)">
+          <input name="category" placeholder="Category">
+          <button type="submit">Add</button>
+        </form>
+        <div class="table-wrap tall">
+          <table><thead><tr><th>Website</th><th>Security</th><th>Login</th><th>Account</th><th>Credential</th><th>Actions</th></tr></thead><tbody id="sites"></tbody></table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===== Daily posters ===== -->
+    <div class="page" data-section="automation" hidden><div class="page-head"><div><h1>Today's automation</h1><p class="page-sub">Select websites and a task, queue it, and follow each site's progress.</p></div></div><section class="card">
+<h2>Select and track your run</h2>
+<p class="muted">Every website without a currently verified live TenderHub link appears below. This includes submissions awaiting review. Choose a task and websites, then Next; the VPS records each result.</p>
+<ol class="steps"><li>Select task &amp; websites</li><li>Next: queue the run</li><li>Follow each site's progress</li></ol>
+<div id="bulk-select">
+<label>What should run today? <select id="bulk-task"><option value="publish">Create posters and submit live</option><option value="check_only">Check sites and rules only</option></select></label>
+<p id="bulk-guidance" class="page-sub"></p>
+<p class="muted">Live submission approves the generated TenderHub posts for this selected run. Existing submissions are tracked without creating another listing. Paid or protected sites show the reason they cannot continue.</p>
+<div class="actions"><label>Search unpublished sites <input id="bulk-filter" type="search" placeholder="Name or domain"></label><label>Status <select id="bulk-state-filter"><option value="all">All unpublished</option><option value="ready">Ready to submit</option><option value="awaiting_review">Submitted, awaiting review</option><option value="needs_setup">Needs setup</option><option value="blocked">Blocked</option><option value="needs_person">Needs a person</option><option value="link_recheck">Recheck link</option><option value="verify_listing">Verify listing</option><option value="in_queue">Already queued</option></select></label></div>
+<div class="actions"><button id="bulk-select-ready" type="button" class="ghost">Select new submissions</button><button id="bulk-select-all" type="button" class="ghost">Select all for review</button><button id="bulk-select-none" type="button" class="ghost">Clear selection</button><span id="bulk-selected-count"></span></div>
+<p id="bulk-list-count" class="muted"></p>
+<div id="bulk-sites" class="bulk-picker"></div>
+<button id="bulk-start" type="button">Next - start selected automation</button>
+</div>
+<div id="bulk-progress" hidden>
+<div class="toolbar"><strong id="bulk-status" role="status" aria-live="polite"></strong><button id="bulk-new" type="button" class="ghost">Choose another run</button></div>
+<div class="table-wrap"><table><thead><tr><th>Website</th><th>Process</th><th>Current result</th><th>Live listing</th></tr></thead><tbody id="bulk-items"></tbody></table></div>
+</div>
+</section></div>
+    <div class="page" data-section="finder" hidden>
+      <div class="page-head">
+        <div><h1>Free-site finder</h1><p class="page-sub">How new free poster / listing websites are collected, checked and handed to staff.</p></div>
+        <div class="page-actions"><button id="finder-check" type="button" class="ghost">Check unchecked sites</button><button id="finder-run" type="button">Find free sites</button></div>
+      </div>
+
+      <ol id="finder-steps" class="steps" aria-label="Collection process"></ol>
+      <div class="grid2 stack">
+        <section class="card">
+          <div class="card-head"><h2>Candidates</h2><span id="finder-state" class="muted"></span></div>
+          <p class="muted">Each new site is opened read-only by the VPS browser: its main page form and its terms page. The verdict is a hint. Automated posting is only switched on by staff after a test fill.</p>
+          <div class="table-wrap"><table><thead><tr><th>Website</th><th>Step</th><th>Form check</th><th>Terms check</th><th>Verdict</th><th>Next</th></tr></thead><tbody id="finder-candidates"></tbody></table></div>
+        </section>
+        <section class="card">
+          <h2>Finder runs</h2>
+          <p class="muted" id="finder-source"></p>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Run</th><th>Started</th><th>Catalog scanned</th><th>Matched rules</th><th>Already known</th><th>Added</th><th>Result</th></tr></thead><tbody id="finder-runs"></tbody></table></div>
+          <h3 style="margin-top:12px">Selection rules</h3>
+          <ul id="finder-rules" class="rules"></ul>
+        </section>
+      </div>
+    </div>
+    <div class="page" data-section="daily" hidden>
+      <div class="page-head"><div><h1>Daily posters</h1><p class="page-sub">3 posters, 3 websites · runs on the server 24/7 (Sri Lanka time)</p></div></div>
+      <div class="grid2">
+        <section class="card">
+          <h2>Schedule</h2>
+          <p class="muted">Each posting day it makes up to 3 unique TenderHub posters and gives each to a different eligible website: one poster, one website. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If fewer websites are eligible, the extra posters are made but nothing else is submitted.</p>
+          <form id="schedule-form" class="schedule">
+            <label class="inline"><input name="enabled" type="checkbox"> Schedule on</label>
+            <div class="row3">
+              <label>Posters per day <input name="daily_posters" type="number" min="1" max="3"></label>
+              <label>Ads per site per week <input name="per_site_weekly_limit" type="number" min="1" max="5"></label>
+              <label>Hour (0–22) <input name="slot_hour" type="number" min="0" max="22"></label>
+            </div>
+            <div class="days"><span class="muted">Days</span>
+              <label class="inline"><input type="checkbox" name="day" value="mon"> Mon</label><label class="inline"><input type="checkbox" name="day" value="tue"> Tue</label>
+              <label class="inline"><input type="checkbox" name="day" value="wed"> Wed</label><label class="inline"><input type="checkbox" name="day" value="thu"> Thu</label>
+              <label class="inline"><input type="checkbox" name="day" value="fri"> Fri</label><label class="inline"><input type="checkbox" name="day" value="sat"> Sat</label>
+              <label class="inline"><input type="checkbox" name="day" value="sun"> Sun</label>
+            </div>
+            <label class="inline"><input name="auto_approve" type="checkbox"> Auto-approve scheduled ads (recorded with my name; otherwise each ad waits in “Backlink posts”)</label>
+            <div class="toolbar"><button type="submit">Save schedule</button><button id="schedule-run" type="button" class="ghost">Make today's posters now</button></div>
+          </form>
+          <p id="schedule-state" class="muted"></p>
+        </section>
+        <section class="card">
+          <h2>Today</h2>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Today</th><th>Website</th><th>Status</th><th>Detail</th></tr></thead><tbody id="schedule-runs"></tbody></table></div>
+        </section>
+      </div>
+      <section class="card">
+        <h2>Last 14 posting days</h2>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Day</th><th>Posters</th><th>Websites</th><th>Awaiting approval</th><th>Submitted (site reviewing)</th><th>Live (verified)</th><th>Needs check</th><th>Failed</th><th>No website</th></tr></thead><tbody id="schedule-days"></tbody></table></div>
+      </section>
+    </div>
+
+    <!-- ===== Posts & published ===== -->
+    <div class="page" data-section="posts" hidden>
+      <div class="page-head"><div><h1>Posts &amp; published</h1><p class="page-sub">Prepared posts, their posters and every publication with its live listing URL.</p></div></div>
+      <section class="card">
+        <div class="card-head"><h2>Published poster links</h2>
+          <div class="page-actions"><button id="export-live" type="button">Export Excel</button><button id="export-all" type="button" class="ghost">Export all submissions</button></div></div>
+        <p class="muted" id="links-note">Real public listing pages where TenderHub's post is live, by site. Only links the engine found or a person recorded are listed: nothing is guessed.</p>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Site name</th><th>Published link</th><th>TenderHub link verified</th><th>Last checked</th></tr></thead><tbody id="published-links"></tbody></table></div>
+      </section>
+      <div class="grid2 stack">
+        <section class="card">
+          <h2>Backlink posts</h2>
+          <p class="muted">Link, description and poster prepared per site. Use “Make post” on a website row. Approve, then choose Publish live to submit to the website. Existing submissions are shown below.</p>
+          <div class="table-wrap"><table><thead><tr><th>Site</th><th>Post</th><th>Status</th><th></th></tr></thead><tbody id="posts"></tbody></table></div>
+        </section>
+        <section class="card">
+          <h2>Listing identification</h2>
+<p class="muted">The VPS checks pending listings and known links every 6 hours. Lost links are rechecked hourly using free direct requests; recovered links return to Live. Active means a public TenderHub link was verified. Protected or undiscoverable listings need a live URL from you.</p>
+<button id="identify-now" class="small ghost">Check listings now</button>
+<div id="listing-notifications" role="status" aria-live="polite"></div>
+<h2>Real submissions &amp; live links</h2>
+<p id="publication-counts" class="muted"></p>
+          <p class="muted">Every publication with its poster and the live listing URL. Sites reviewing a submission show pending until a public listing URL is verified or recorded. A prepared poster does not confirm its public display.</p>
+          <div class="table-wrap"><table><thead><tr><th>Site</th><th>Progress</th><th>Where to see it</th><th></th></tr></thead><tbody id="published"></tbody></table></div>
+        </section>
+      </div>
+      <section class="card">
+        <h2>Ad poster</h2>
+        <p class="muted">tenderhub.lk look: blue gradient, Plus Jakarta Sans, white call-to-action pill. Each site gets a variant automatically when a post is made.</p>
+        <div class="toolbar">
+          <select id="poster-format"><option value="portrait">Portrait 1080×1350</option><option value="square">Square 1080×1080</option><option value="landscape">Landscape 1200×630</option></select>
+          <select id="poster-variant"><option value="0">Find your next tender</option><option value="1">Public &amp; private tenders</option><option value="2">Tender alerts</option></select>
+          <button id="poster-preview" class="ghost">Preview</button>
+        </div>
+        <img id="poster-img" class="poster" alt="Ad poster preview" hidden>
+      </section>
+    </div>
+
+    <!-- ===== Accounts ===== -->
+    <div class="page" data-section="accounts" hidden>
+      <div class="page-head"><div><h1>Accounts</h1><p class="page-sub">The shared sign-in identity and the Gmail inbox used for verification emails.</p></div></div>
+      <div class="grid2">
+        <section class="card">
+          <h2>Account identity</h2>
+          <p class="muted">The email and password used to sign in to and register on sites that opt in to the shared identity. Stored encrypted; never shown again. Each site is still tested separately.</p>
+          <form id="identity-form" autocomplete="off">
+            <label>Email <input name="username" type="email" required autocomplete="off"></label>
+            <label>Password <input name="password" type="password" required autocomplete="new-password"></label>
+            <fieldset><legend>Profile details for sign-up forms (only what you enter is used)</legend>
+              <label>Contact name <input name="full_name"></label>
+              <label>Phone <input name="phone"></label>
+              <label>Company <input name="company" placeholder="TenderHub.lk"></label>
+              <label>Address <input name="address"></label>
+              <label>City <input name="city"></label>
+            </fieldset>
+            <button type="submit">Save identity</button>
+          </form>
+          <p id="identity-state" class="muted"></p>
+        </section>
+
+        <section class="card">
+          <h2>Gmail for verification emails</h2>
+          <p class="muted">After a sign-up, the engine reads the site's confirmation email and opens its link. Use the same address as the account identity. Needs a 16-letter <strong>Google App Password</strong> (Google Account → Security → 2-Step Verification → App passwords), not the Gmail password. Only links on the site's own domain are opened.</p>
+          <form id="mailbox-form" autocomplete="off">
+            <label>Gmail address <input name="email" type="email" required autocomplete="off"></label>
+            <label>App password <input name="app_password" type="password" required autocomplete="new-password" placeholder="xxxx xxxx xxxx xxxx"></label>
+            <button type="submit">Connect Gmail</button>
+          </form>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Mailbox</th><th>Status</th><th>Checked</th><th></th></tr></thead><tbody id="mailboxes"></tbody></table></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ===== Activity ===== -->
+    <div class="page" data-section="activity" hidden>
+      <div class="page-head"><div><h1>Activity</h1><p class="page-sub">Results of your actions in this tab, and the engine's activity log.</p></div></div>
+      <div class="grid2">
+        <section class="card">
+          <h2>Results</h2>
+          <ol id="results" class="log"></ol>
+        </section>
+        <section class="card">
+          <h2>Activity</h2>
+          <ol id="activity" class="log"></ol>
+        </section>
+      </div>
+    </div>
+  </div>
+  </main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<dialog id="proof-dialog" class="wide">
+  <h2 id="proof-title">Proof</h2>
+  <p id="proof-text" class="muted"></p>
+  <div class="proof-grid">
+    <figure><figcaption>What the engine saw after submitting</figcaption><img id="proof-shot" alt="Screenshot taken after the submission" hidden><p id="proof-shot-none" class="muted" hidden>No screenshot saved for this submission.</p></figure>
+    <figure><figcaption>Poster prepared for this site</figcaption><img id="proof-poster" alt="Poster prepared for this site" hidden><p id="proof-poster-none" class="muted" hidden>No poster attached to this post.</p></figure>
+  </div>
+  <menu><a id="proof-live" class="btn" target="_blank" rel="noopener noreferrer" hidden>Open live listing</a><a id="proof-dash" class="btn ghost" target="_blank" rel="noopener noreferrer">Open site dashboard</a><button type="button" class="ghost" id="proof-close">Close</button></menu>
+</dialog>
+<dialog id="verification-dialog">
+<h2 id="verification-title">Verify in Chromium</h2>
+<p>Click the browser picture to interact. Complete security checks yourself. This browser runs on the VPS; saved cookies are reused there. Some sites refuse remote or automated browsers.</p>
+<p id="verification-state" role="status"></p>
+<div class="actions"><button id="verification-refresh" type="button">Refresh picture</button><button id="verification-up" type="button">Scroll up</button><button id="verification-down" type="button">Scroll down</button><button id="verification-tab" type="button">Tab</button><button id="verification-enter" type="button">Enter</button><button id="verification-clear" type="button">Select all</button><button id="verification-backspace" type="button">Backspace</button></div>
+<label>Text for the selected field <input id="verification-text" type="password" autocomplete="off"></label><button id="verification-send" type="button">Type text into selected field</button>
+<div class="verification-viewport"><img id="verification-frame" alt="Live VPS Chromium browser. Click to interact." hidden></div>
+<div class="actions"><button id="verification-complete" type="button">Check &amp; save session</button><button id="verification-close" type="button">Close browser</button></div>
+</dialog>
+<dialog id="cred-dialog">
+  <form id="cred-form" method="dialog" autocomplete="off">
+    <h3 id="cred-title">Credential</h3>
+    <label class="inline"><input name="use_shared" type="checkbox"> Use the account identity for this site</label>
+    <div id="own-cred">
+      <label>Email or username <input name="username" autocomplete="off"></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="cred-clear" value="clear" class="danger" type="button">Remove</button><button value="save">Save</button></menu>
+  </form>
+</dialog>
+
+<dialog id="reg-dialog">
+  <form id="reg-form" method="dialog" autocomplete="off">
+    <h3 id="reg-title">Registration</h3>
+    <label>Login URL <input name="login_url" placeholder="https://"></label>
+    <label>Sign-up URL <input name="registration_url" placeholder="https://"></label>
+    <label class="inline"><input name="enabled" type="checkbox"> Allow automatic registration on this site</label>
+    <label class="inline"><input name="terms" type="checkbox"> I checked this site's terms: they allow us to create our business account this way (recorded with my name).</label>
+    <p class="muted">CAPTCHA, Cloudflare and 2FA always stop for a person. In test mode the form is filled but not submitted.</p>
+    <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button value="save">Save</button></menu>
+  </form>
+</dialog>
+</body>
+</html>

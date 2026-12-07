@@ -3,12 +3,14 @@ import { BacklinkError, domainOf, logActivity, normalizeUrl, sqlNow } from "./co
 
 export type AutomationPolicy = "manual" | "api" | "browser_permitted";
 export const AUTOMATION_POLICIES: AutomationPolicy[] = ["manual", "api", "browser_permitted"];
-export const API_PUBLISHERS = ["devto", "hashnode"] as const;
+export const API_PUBLISHERS = ["devto", "hashnode", "curlship"] as const;
 
 export interface SiteInput {
   name?: string;
   url?: string;
   login_url?: string;
+  /** The site's own account / "My listings" page, opened from the dashboard to see a listing. */
+  dashboard_url?: string;
   registration_url?: string;
   category?: string;
   priority?: string;
@@ -34,7 +36,7 @@ export interface SiteInput {
 const TEXT_FIELDS = ["name", "category", "priority", "relevance", "cost", "requirements", "notes", "accepts_lk", "account_status", "backlink_availability", "link_rel_evidence"] as const;
 const ACCOUNT_STATUSES = ["none", "registered", "pending_verification", "registration_unclear", "active", "suspended", "closed"];
 /** Tables holding rows for one site, children before parents. */
-export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials"] as const;
+export const SITE_TABLES = ["backlink_discovery_candidates", "backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials", "backlink_schedule_runs"] as const;
 const LINK_RELS = ["unknown", "dofollow", "nofollow", "none"];
 
 export class BacklinkRegistry {
@@ -88,6 +90,13 @@ export class BacklinkRegistry {
     if (typeof input.link_rel_verified === "boolean") put("link_rel_verified", input.link_rel_verified ? 1 : 0);
     if (typeof input.url === "string") put("url", normalizeUrl(input.url));
     if (typeof input.login_url === "string") put("login_url", input.login_url ? normalizeUrl(input.login_url) : null);
+    if (typeof input.dashboard_url === "string") {
+      const site = await this.get(id);
+      const value = input.dashboard_url ? normalizeUrl(input.dashboard_url) : null;
+      const host = value ? new URL(value).hostname.replace(/^www./, "") : "";
+      if (value && host !== site.domain && !host.endsWith(`.${site.domain}`)) throw new BacklinkError(`The dashboard URL must be on ${site.domain}.`);
+      put("dashboard_url", value);
+    }
     if (typeof input.registration_url === "string") put("registration_url", input.registration_url ? normalizeUrl(input.registration_url) : null);
     if (typeof input.account_email === "string") put("account_email", input.account_email.trim().slice(0, 255) || null);
     if (typeof input.requires_approval === "boolean") put("requires_approval", input.requires_approval ? 1 : 0);
@@ -116,6 +125,9 @@ export class BacklinkRegistry {
     }
     if (policy === "api" && !API_PUBLISHERS.includes(publisher as any)) {
       throw new BacklinkError(`API automation needs a supported publisher: ${API_PUBLISHERS.join(", ")}.`);
+    }
+    if (policy === "api" && publisher === "curlship" && site.domain !== "curlship.com") {
+      throw new BacklinkError("The CurlShip publisher is only available for curlship.com.");
     }
     if (policy === "browser_permitted") {
       const cfg = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
@@ -156,7 +168,7 @@ export class BacklinkRegistry {
    * Import the researched opportunity sheet. Existing domains are updated, not
    * duplicated. Rows without a usable URL are reported back, never invented.
    */
-  static async importCsv(csv: string, actor: string) {
+  static async importCsv(csv: string, actor: string, skipExisting = false) {
     const rows = parseCsv(csv);
     if (rows.length < 2) throw new BacklinkError("CSV has no data rows.");
     const header = rows[0].map((h) => h.trim().toLowerCase());
@@ -190,7 +202,9 @@ export class BacklinkRegistry {
       try {
         const domain = domainOf(rawUrl);
         const existing = await queryOne<{ id: number }>("SELECT id FROM backlink_sites WHERE domain = ?", [domain]);
-        if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
+        if (existing && skipExisting) {
+          result.skipped.push({ row: r + 1, reason: "Domain already exists" });
+        } else if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
         else { await this.create(input, actor); result.created++; }
       } catch (e) {
         result.skipped.push({ row: r + 1, reason: (e as Error).message });

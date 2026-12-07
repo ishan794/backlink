@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const KEY = 'k'.repeat(40);
 
@@ -18,6 +19,7 @@ function run(script, env = {}) {
     CONFIG.DB_PATH=${JSON.stringify(path.join(dir, 'engine.db'))};
     CONFIG.BACKLINK_CREDENTIAL_KEY=${JSON.stringify(env.key ?? KEY)};
     CONFIG.BACKLINK_MODE=${JSON.stringify(env.mode ?? 'test')};
+    CONFIG.POSTERS_DIR=${JSON.stringify(path.join(dir, 'posters'))};
     const db=require('./dist/db/database.js');
     const reg=require('./dist/services/backlinks/registry.js');
     const cred=require('./dist/services/backlinks/credentials.js');
@@ -127,6 +129,24 @@ test('vault: credentials are sealed at rest and never readable without the key',
   assert.match(noKey.stderr, /BACKLINK_CREDENTIAL_KEY/);
 });
 
+test('registry: additional catalog adds missing domains without overwriting a configured site', () => {
+  ok(run(`
+    const csv = require('node:fs').readFileSync('data/backlink-additional.csv', 'utf8');
+    const original = await reg.BacklinkRegistry.create({
+      name: 'Configured Bizdata', url: 'https://bizdata.lk/',
+      login_url: 'https://bizdata.lk/login', notes: 'Operator verified rules'
+    }, 't');
+    const report = await reg.BacklinkRegistry.importCsv(csv, 't', true);
+    assert.equal(report.created, 11);
+    assert.equal(report.updated, 0);
+    assert.equal(report.skipped.length, 1);
+    const after = await reg.BacklinkRegistry.get(original.id);
+    assert.equal(after.login_url, 'https://bizdata.lk/login');
+    assert.equal(after.notes, 'Operator verified rules');
+    assert.equal((await reg.BacklinkRegistry.importCsv(csv, 't', true)).created, 0);
+  `));
+});
+
 test('registry: CSV import is idempotent and skips dead or URL-less rows', () => {
   ok(run(`
     const csv='Priority,Group,Website,Submission / contact link,Free or Paid,Backlink allowed?,DoFollow / NoFollow,How checked\\n'
@@ -169,6 +189,8 @@ test('content + worker: approval gate, cross-site dedupe, idempotent queue, manu
     assert.equal(ca.status,'PENDING_APPROVAL');
     assert.notEqual(ca.description,cb.description,'two sites must get different text');
     assert.ok(content.similarity(ca.description,cb.description)<0.55);
+    assert.ok(ca.poster_path && require('fs').existsSync(ca.poster_path), 'company profile gets the ad poster');
+    assert.notEqual(ca.poster_path, cb.poster_path);
     assert.match(ca.target_url,/^https:\\/\\/tenderhub\\.lk\\/\\?utm_source=a\\.lk/);
     await assert.rejects(worker.BacklinkWorker.queue(ca.id,'test','t'),/Approve/);
     await content.BacklinkContent.approve(ca.id,'staff#1');
@@ -423,18 +445,21 @@ test('mcp: protocol handshake, tool list, argument validation and engine errors'
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'backlinks_add_site', arguments: { name: 'x' } } });
   send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'backlinks_add_site', arguments: { name: 'x', url: 'javascript:alert(1)' } } });
   send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'backlinks_status', arguments: {} } });
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'backlinks_set_form_mapping', arguments: { site_id: 1, publish_config: { url: 'https://x.lk/add', fields: { '#a': 'title' } } } } });
   const deadline = Date.now() + 15000;
-  while (lines.length < 5 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  while (lines.length < 6 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   child.kill();
   const byId = Object.fromEntries(lines.map((l) => JSON.parse(l)).map((m) => [m.id, m]));
   assert.equal(byId[1].result.serverInfo.name, 'tenderhub-backlinks');
   const names = byId[2].result.tools.map((t) => t.name);
-  for (const n of ['backlinks_add_site', 'backlinks_auto_sign_in', 'backlinks_generate_content', 'backlinks_list_links']) assert.ok(names.includes(n), n);
+  for (const n of ['backlinks_add_site', 'backlinks_auto_sign_in', 'backlinks_generate_content', 'backlinks_list_links', 'backlinks_accounts_overview', 'backlinks_complete_email_verification', 'backlinks_mailbox_status', 'backlinks_schedule_status', 'backlinks_schedule_make_next_ad', 'backlinks_inspect_form', 'backlinks_set_form_mapping', 'backlinks_view_run_screenshot', 'backlinks_view_poster']) assert.ok(names.includes(n), n);
   for (const banned of ['credential', 'approve', 'password', 'delete', 'publish_live', 'auto_register']) assert.ok(!names.some((n) => n.includes(banned)), `no ${banned} tool`);
   assert.match(byId[3].error.message, /url is required/);
   assert.match(byId[4].error.message, /url is not valid/);
   assert.equal(byId[5].result.isError, true);
   assert.match(byId[5].result.content[0].text, /unreachable/);
+  assert.equal(byId[6].result.isError, true);
+  assert.match(byId[6].result.content[0].text, /submit_selector is required/);
 });
 
 test('registry: deleting a site removes its credential, content, publications and links', () => {
@@ -457,4 +482,383 @@ test('registry: deleting a site removes its credential, content, publications an
     const sum=await summary.backlinkSummary();
     assert.equal(sum.content.generated,1); assert.equal(sum.links.live,1);
   `));
+});
+
+test('mailbox: only verification links on the site\'s own domain are picked, tokens are masked', async () => {
+  const { extractVerificationLinks, maskLink } = await import('../dist/services/backlinks/mailbox.js');
+  const html = `<p>Welcome!</p>
+    <a href="https://evil.example/verify?token=1">Verify your email</a>
+    <a href="https://www.site.lk/unsubscribe?u=1">Unsubscribe</a>
+    <a href="https://www.site.lk/account/verify?token=abcdefghijklmnopqrstuvwxyz&amp;id=7">Confirm your account</a>
+    <a href="https://site.lk/privacy">Privacy</a>
+    Or paste https://mail.site.lk/activate/XYZ123456789012345678 in your browser.`;
+  const links = extractVerificationLinks(html, ['site.lk']);
+  assert.equal(links[0].url, 'https://www.site.lk/account/verify?token=abcdefghijklmnopqrstuvwxyz&id=7');
+  assert.ok(links.some((l) => l.url.startsWith('https://mail.site.lk/activate/')));
+  assert.ok(!links.some((l) => /evil|unsubscribe|privacy/.test(l.url)));
+  assert.deepEqual(extractVerificationLinks('<a href="https://other.lk/verify?t=1">verify</a>', ['site.lk']), []);
+  assert.equal(maskLink(links[0].url), 'www.site.lk/account/verify?…');
+});
+
+test('mailbox: only a Google App Password is accepted, and it is sealed', () => {
+  ok(run(`
+    const mb=require('./dist/services/backlinks/mailbox.js');
+    await assert.rejects(()=>mb.BacklinkMailbox.set({email:'team@tenderhub.lk',app_password:'Normal-Pass-123'},'t'),/App Password/);
+    await assert.rejects(()=>mb.BacklinkMailbox.set({email:'not-an-email',app_password:'abcdabcdabcdabcd'},'t'),/Gmail/);
+    await db.execute("INSERT INTO backlink_mailboxes (email, host, port, secret_cipher) VALUES (?, 'imap.gmail.com', 993, ?)",['team@tenderhub.lk',common.sealSecret('abcdabcdabcdabcd')]);
+    const row=await db.queryOne('SELECT secret_cipher FROM backlink_mailboxes');
+    assert.ok(row.secret_cipher.startsWith('v1:')); assert.ok(!row.secret_cipher.includes('abcdabcd'));
+    const listed=JSON.stringify(await mb.BacklinkMailbox.list());
+    assert.ok(!listed.includes('abcdabcd') && !listed.includes('secret_cipher'));
+    const s=await reg.BacklinkRegistry.create({name:'M',url:'https://m.lk/'},'t');
+    await cred.BacklinkCredentials.setForSite(s.id,{secret:{username:'TEAM@tenderhub.lk',password:'p'}},'t');
+    assert.equal((await mb.BacklinkMailbox.forSite(s.id)).email,'team@tenderhub.lk');
+  `));
+});
+
+test('admin panel: served with a strict CSP, API still needs the key', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenderhub-admin-'));
+  const port = 4400 + Math.floor(Math.random() * 500);
+  const child = spawn(process.execPath, ['dist/index.js'], { cwd: process.cwd(), env: { ...process.env, PORT: String(port), DATABASE_PATH: path.join(dir, 'e.db'), MARKETING_API_KEY: KEY, BACKLINK_CREDENTIAL_KEY: KEY, AI_PROVIDER: 'fallback', NODE_ENV: 'test' } });
+  try {
+    let page;
+    for (let i = 0; i < 60 && !page; i++) { await new Promise((r) => setTimeout(r, 250)); page = await fetch(`http://127.0.0.1:${port}/backlinks-admin`).catch(() => null); }
+    assert.equal(page.status, 200);
+    const csp = page.headers.get('content-security-policy');
+    assert.match(csp, /script-src 'self'/); assert.match(csp, /frame-ancestors 'none'/); assert.ok(!/unsafe-inline/.test(csp));
+    const html = await page.text();
+    assert.match(html, /Gmail for verification emails/); assert.ok(!/<script>(?!<)/.test(html), 'no inline script');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/backlinks-admin.js`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`)).status, 403);
+    const ok2 = await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`, { headers: { 'x-marketing-key': KEY } });
+    assert.equal(ok2.status, 200); assert.deepEqual((await ok2.json()).data, []);
+  } finally { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ad poster: tenderhub.lk-style template renders every format', () => {
+  ok(run(`
+    const sharp=require('sharp');
+    const ap=require('./dist/services/backlinks/ad-poster.js');
+    for (const [format,{w,h}] of Object.entries(ap.AD_POSTER_FORMATS)) {
+      for (let v=0; v<ap.AD_POSTER_VARIANTS.length; v++) {
+        const buf=await ap.renderAdPoster({format,variant:v,activeTenders:v===0?1234:0});
+        const m=await sharp(buf).metadata();
+        assert.equal(m.format,'jpeg'); assert.equal(m.width,w); assert.equal(m.height,h);
+        assert.ok(buf.length>40000,'poster has real content');
+      }
+    }
+    const a=await ap.renderAdPoster({variant:0}), b=await ap.renderAdPoster({variant:1});
+    assert.notDeepEqual(a,b,'variants differ');
+  `));
+});
+
+test('ad poster: design pool has unique designs, every headline and colour, all render', () => {
+  ok(run(`
+    const sharp=require('sharp');
+    const ap=require('./dist/services/backlinks/ad-poster.js');
+    const all=ap.allDesigns();
+    assert.equal(all.length,ap.AD_POSTER_DESIGN_COUNT);
+    assert.equal(new Set(all.map(ap.designKey)).size,all.length,'no design appears twice');
+    assert.ok(ap.AD_POSTER_DESIGN_COUNT>=500);
+    // A day's three posters differ in headline and colour.
+    for (let i=0;i+3<=60;i+=3){ const d=all.slice(i,i+3); assert.equal(new Set(d.map(x=>x.h)).size,3); assert.equal(new Set(d.map(x=>x.p)).size,3); }
+    assert.deepEqual(ap.parseDesignKey('h3-s4-p5'),{h:3,s:4,p:5});
+    assert.equal(ap.parseDesignKey('h99-s0-p0'),null);
+    const seen=new Set();
+    for (const d of all.slice(0,6)) {
+      const buf=await ap.renderAdPoster({design:d});
+      const m=await sharp(buf).metadata(); assert.equal(m.width,1080); assert.equal(m.height,1350);
+      const h=require('crypto').createHash('sha256').update(buf).digest('hex'); assert.ok(!seen.has(h)); seen.add(h);
+    }
+    // The original three posters are unchanged by the pool.
+    const legacy=await ap.renderAdPoster({variant:1}), same=await ap.renderAdPoster({design:{h:1,s:1,p:0}});
+    assert.deepEqual(legacy,same);
+  `));
+});
+
+test('daily posters: 3 posters a day, one website each, never repeated, approval gate, restart-safe', () => {
+  ok(run(`
+    const sch=require('./dist/services/backlinks/schedule.js');
+    const S=sch.BacklinkSchedule;
+    // Fri 4 Dec 2026 11:00 in Colombo = 05:30 UTC; 09:00 = 03:30 UTC; Sat 5 Dec.
+    const fri11=new Date('2026-12-04T05:30:00Z'), fri9=new Date('2026-12-04T03:30:00Z'), sat=new Date('2026-12-05T05:30:00Z'), mon=new Date('2026-12-07T05:30:00Z');
+    assert.equal(sch.colombo(fri11).dayKey,'2026-12-04');
+    assert.equal((await S.tick('t',false,fri11)).note,'Schedule is off.');
+    const cfg={url:'https://x/add',no_login:true,fields:{'#t':'title'},submit_selector:'#go'};
+    const ids=[];
+    for (const n of ['one','two','three','four']) {
+      const site=await reg.BacklinkRegistry.create({name:'Dir '+n,url:'https://'+n+'.lk/',publish_config:cfg},'t');
+      await cred.BacklinkCredentials.setForSite(site.id,{secret:{username:'a@b.lk',password:'p'}},'t');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+      ids.push(site.id);
+    }
+    await reg.BacklinkRegistry.create({name:'Manual only',url:'https://manual.lk/'},'t');
+    await assert.rejects(S.update({daily_posters:4},'t'),/1 to 3/);
+    await S.update({enabled:true,daily_posters:3,per_site_weekly_limit:1,auto_approve:false},'staff#admin');
+    assert.equal((await S.status(fri11)).eligible_sites.length,4,'manual site is never eligible');
+    assert.equal((await S.tick('t',false,fri9)).note,"Today's posters are not due yet.");
+    assert.equal((await S.tick('t',false,sat)).note,'Today is not a posting day.');
+
+    const r1=await S.tick('t',false,fri11);
+    assert.equal(r1.made,3,r1.note);
+    let st=await S.status(fri11);
+    assert.equal(st.today_posters.length,3);
+    assert.equal(new Set(st.today_posters.map(p=>p.site_id)).size,3,'3 different websites');
+    assert.equal(new Set(st.today_posters.map(p=>p.design_key)).size,3,'3 different designs');
+    assert.ok(st.today_posters.every(p=>p.status==='assigned'&&p.run_status==='pending_approval'),'nothing is published without approval');
+    assert.equal(st.today_counts.posters_generated,3); assert.equal(st.today_counts.websites_selected,3);
+    assert.equal(st.today_counts.waiting_approval,3); assert.equal(st.today_counts.websites_remaining,1);
+    const hashes=(await db.queryAll('SELECT image_hash, poster_path FROM backlink_daily_posters')).map(r=>r.image_hash);
+    assert.equal(new Set(hashes).size,3);
+    const posts=await content.BacklinkContent.list({});
+    assert.equal(posts.length,3,'one content item per poster');
+    const rows=await db.queryAll('SELECT poster_path, site_id FROM backlink_daily_posters');
+    for (const p of posts) assert.equal(p.poster_path, rows.find(r=>r.site_id===p.site_id).poster_path,'the website gets its own poster');
+
+    // Restart / second pass the same day: nothing new.
+    const again=await S.tick('t',false,fri11); assert.equal(again.made,0); assert.match(again.note,/all 3 posters/);
+    const forced=await S.tick('t',true,fri11); assert.equal(forced.made,0);
+    assert.equal((await db.queryAll('SELECT id FROM backlink_daily_posters')).length,3);
+
+    // Interrupted pass: a slot left 'generating' with content already made is adopted, not remade.
+    await db.execute("UPDATE backlink_daily_posters SET status='generating', run_id=NULL, content_id=NULL WHERE slot=3 AND day_key='2026-12-04'");
+    await db.execute("DELETE FROM backlink_schedule_runs WHERE id=(SELECT MAX(id) FROM backlink_schedule_runs)");
+    await S.tick('t',false,fri11);
+    assert.equal((await content.BacklinkContent.list({})).length,3,'no second content after a restart');
+    assert.equal((await S.status(fri11)).today_posters.filter(p=>p.status==='assigned').length,3);
+
+    // Next posting day: per-site weekly cap leaves only the fourth site; the other 2 posters are made with no website.
+    const r2=await S.tick('t',false,mon);
+    assert.equal(r2.made,3,r2.note);
+    st=await S.status(mon);
+    assert.deepEqual(st.today_posters.map(p=>p.status),['assigned','no_site','no_site']);
+    assert.equal(st.today_posters[0].site_id,ids[3],'the never-used website is picked first');
+    assert.equal(st.today_counts.posters_generated,3); assert.equal(st.today_counts.websites_selected,1); assert.equal(st.today_counts.no_website,2);
+    assert.equal(new Set((await db.queryAll('SELECT design_key FROM backlink_daily_posters')).map(r=>r.design_key)).size,6,'6 posters, 6 designs');
+    assert.equal(st.history.length,2);
+
+    // Staff enables a public form later on the same posting day.
+    const pending = await db.queryOne("SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE day_key='2026-12-07' AND slot=2");
+    const publicForm=await reg.BacklinkRegistry.create({name:'Public form',url:'https://public.example.lk/',publish_config:cfg},'t');
+    const needsProfile=await reg.BacklinkRegistry.create({name:'Requires a profile',url:'https://profile.example.lk/',publish_config:{...cfg,fields:{'#phone':'profile.phone'}}},'t');
+    for (const site of [publicForm,needsProfile]) await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+    st=await S.status(mon);
+    assert.deepEqual(st.eligible_sites.map(s=>s.id),[publicForm.id]);
+    assert.equal(st.today_done,false);
+    assert.equal((await S.tick('t',false,mon)).made,0,'no extra poster was made');
+    assert.equal((await S.tick('t',false,mon)).made,0,'a subsequent pass leaves the batch alone');
+    st=await S.status(mon);
+    assert.deepEqual(st.today_posters.map(r=>r.status),['assigned','assigned','no_site']);
+    assert.equal(st.today_posters[1].site_id,publicForm.id);
+    assert.equal(st.today_posters[1].run_status,'pending_approval');
+    assert.deepEqual(await db.queryOne('SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE id=?',[pending.id]),pending);
+
+    // One listing per website: a live submission removes the site for good.
+    const c1=(await content.BacklinkContent.list({siteId:ids[0]}))[0];
+    await db.execute("INSERT INTO backlink_publications (site_id, content_id, mode, status, idempotency_key) VALUES (?, ?, 'live', 'SUBMITTED_PENDING_REVIEW', 'k1')",[ids[0],c1.id]);
+    const later=new Date('2026-12-21T05:30:00Z');
+    assert.ok(!(await S.status(later)).eligible_sites.some(x=>x.id===ids[0]),'no second listing on a one-listing site');
+
+    // Pure counts.
+    const k=sch.dailyCounts([{status:'assigned',site_id:1,poster_path:'a',publication_status:'PUBLISHED',live_url:'https://x'},{status:'assigned',site_id:2,poster_path:'b',publication_status:'SUBMITTED_PENDING_REVIEW'},{status:'no_site',poster_path:'c'}]);
+    assert.equal(k.live_verified,1); assert.equal(k.submitted_waiting_site,1); assert.equal(k.no_website,1); assert.equal(k.posters_generated,3);
+    const pubs=require('./dist/services/backlinks/publishers.js');
+    assert.equal(pubs.phoneIntl('777120156'),'+94 77 712 0156');
+    assert.equal(pubs.phoneIntl('0777120156'),'+94 77 712 0156');
+    assert.equal(pubs.phoneIntl('+94 77 712 0156'),'+94 77 712 0156');
+    assert.equal(pubs.phoneIntl('12345'),'12345');
+    assert.equal(pubs.phoneLocal('777120156'),'0777120156');
+    assert.equal(pubs.phoneLocal('+94 77 712 0156'),'0777120156');
+    assert.equal(pubs.oneListing({}),true); assert.equal(pubs.oneListing({one_listing:false}),false);
+  `));
+});
+
+test('scheduler drains only its due publications after a restart and respects retry timing', () => {
+  ok(run(`
+    const { BacklinkSchedule }=require('./dist/services/backlinks/schedule.js');
+    const site=await reg.BacklinkRegistry.create({name:'Directory',url:'https://directory.example.lk'},'t');
+    const ad=await content.BacklinkContent.generate(site.id,{kind:'company_profile',withPoster:false},'t');
+    const rows=[
+      ['manual','test','QUEUED',null,false],
+      ['scheduled','test','QUEUED',null,true],
+      ['retry','test','RETRY','2999-01-01 00:00:00',true],
+      ['paused-live','live','QUEUED',null,true],
+      ['manual-stale','test','PUBLISHING',null,false],
+      ['scheduled-stale','test','PUBLISHING',null,true],
+    ];
+    for(const [key,mode,status,next,scheduled] of rows){
+      const row=await db.execute('INSERT INTO backlink_publications (site_id,content_id,mode,status,idempotency_key,next_attempt_at) VALUES (?,?,?,?,?,?)',[site.id,ad.id,mode,status,key,next]);
+      if(scheduled) await db.execute("INSERT INTO backlink_schedule_runs (week_key,site_id,content_id,publication_id,status) VALUES ('2026-W50',?,?,?,'queued')",[site.id,ad.id,row.lastInsertRowid]);
+    }
+    await db.execute("UPDATE backlink_publications SET claimed_at='2020-01-01 00:00:00', attempt_count=1 WHERE status='PUBLISHING'");
+    worker.BacklinkWorker.processOne=async(id)=>{
+      await db.execute("UPDATE backlink_publications SET status='DRY_RUN' WHERE id=?",[id]);
+      return 'dry_run';
+    };
+    const statuses = async()=> (await db.queryAll('SELECT status, attempt_count FROM backlink_publications ORDER BY id')).map(r=>[r.status,r.attempt_count]);
+    await BacklinkSchedule.sync('t');
+    assert.deepEqual(await statuses(),[['QUEUED',0],['DRY_RUN',1],['RETRY',0],['QUEUED',0],['PUBLISHING',1],['NEEDS_REVIEW',1]]);
+    await db.execute("UPDATE backlink_publications SET next_attempt_at='2020-01-01 00:00:00' WHERE idempotency_key='retry'");
+    await BacklinkSchedule.sync('t');
+    await BacklinkSchedule.sync('t');
+    assert.deepEqual(await statuses(),[['QUEUED',0],['DRY_RUN',1],['DRY_RUN',1],['QUEUED',0],['PUBLISHING',1],['NEEDS_REVIEW',1]]);
+  `));
+});
+
+// Four local directory websites with a real listing form (title, description,
+// link, poster upload). Records what each one received.
+function directoryServer() {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const send = (status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'text/html', ...headers }); res.end(body); };
+    if (url.pathname === '/ip') return send(200, JSON.stringify({ ip: '127.0.0.1' }), { 'content-type': 'application/json' });
+    const m = /^\/dir(\d)\/(add|thanks)$/.exec(url.pathname);
+    if (!m) return send(404, 'not found');
+    if (m[2] === 'thanks') return send(200, '<div id="ok">Thank you. Your listing is pending review.</div>');
+    if (req.method === 'GET') return send(200, `<form method="post" enctype="multipart/form-data" action="/dir${m[1]}/add"><input id="t" name="title"><textarea id="d" name="description"></textarea><input id="u" name="url"><input type="file" id="f" name="poster"><button id="go" type="submit">Submit listing</button></form>`);
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const text = body.toString('latin1');
+      const start = body.indexOf(Buffer.from([0xff, 0xd8, 0xff]));
+      const end = body.indexOf(Buffer.from([0xff, 0xd9]), start);
+      received.push({ dir: Number(m[1]), title: /name="title"\r\n\r\n([^\r]*)/.exec(text)?.[1] || '', url: /name="url"\r\n\r\n([^\r]*)/.exec(text)?.[1] || '',
+        jpeg: start >= 0 ? createHash('sha256').update(body.subarray(start, end + 2)).digest('hex') : null });
+      send(302, '', { location: `/dir${m[1]}/thanks` });
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, received, base: `http://127.0.0.1:${server.address().port}` })));
+}
+
+test('scheduled posters prepare accounts and skip sites that cannot sign in', () => {
+  ok(run(`
+    const { BacklinkAccounts } = require('./dist/services/backlinks/register.js');
+    const { BacklinkSchedule } = require('./dist/services/backlinks/schedule.js');
+    const attempted = [];
+    BacklinkAccounts.ensure = async (id) => {
+      attempted.push(id);
+      return { status: id === 1 ? 'needs_human' : 'signed_in' };
+    };
+    for (const n of [1, 2]) {
+      const url = 'https://directory' + n + '.example.lk/';
+      const site = await reg.BacklinkRegistry.create({name: 'Directory ' + n, url,
+        login_url: url + 'login', publish_config: {url: url + 'new', fields: {'#url': 'url'}, file_selector: '#poster', submit_selector: '#go'}}, 't');
+      await cred.BacklinkCredentials.setForSite(site.id, {secret: {username: 'team@example.lk', password: 'fixture'}}, 't');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id, 'browser_permitted', undefined, true, 't');
+    }
+    await BacklinkSchedule.update({enabled: true, daily_posters: 1, auto_approve: false}, 't');
+    const fri = new Date('2026-12-04T05:30:00Z');
+    await BacklinkSchedule.tick('t', false, fri);
+    assert.deepEqual(attempted, [1, 2]);
+    const state = await BacklinkSchedule.status(fri);
+    assert.equal(state.today_posters[0].site_id, 2);
+    assert.equal(state.today_counts.waiting_approval, 1);
+    assert.equal((await db.queryAll('SELECT id FROM backlink_publications')).length, 0);
+  `));
+});
+
+test('end to end: 3 posters go to 3 websites, one each, only after approval; the next day picks the remaining website', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+  const fx = await directoryServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenderhub-e2e-posters-'));
+  try {
+    const r = await runAsync(`
+      const sch=require('./dist/services/backlinks/schedule.js');
+      const content=require('./dist/services/backlinks/content.js');
+      const S=sch.BacklinkSchedule;
+      const ids=[];
+      for (const n of [1,2,3,4]) {
+        const cfg={url:'${fx.base}/dir'+n+'/add',no_login:true,fields:{'#t':'title','#d':'description','#u':'url'},file_selector:'#f',submit_selector:'#go',success_selector:'#ok'};
+        const site=await reg.BacklinkRegistry.create({name:'Directory '+n,url:'https://directory'+n+'.example.lk/',publish_config:cfg},'t');
+        await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+        ids.push(site.id);
+      }
+      await S.update({enabled:true,daily_posters:3,auto_approve:false},'staff#admin');
+      const fri=new Date('2026-12-04T05:30:00Z');
+      const made=await S.tick('t',false,fri);
+      assert.equal(made.made,3,made.note);
+      // Nothing is sent before approval.
+      assert.equal((await db.queryAll("SELECT id FROM backlink_publications")).length,0);
+      for (const c of await content.BacklinkContent.list({status:'PENDING_APPROVAL'})) await content.BacklinkContent.approve(c.id,'staff#reviewer');
+      await S.sync('t');
+      const st=await S.status(fri);
+      assert.deepEqual(st.today_posters.map(p=>p.publication_status),['SUBMITTED_PENDING_REVIEW','SUBMITTED_PENDING_REVIEW','SUBMITTED_PENDING_REVIEW'],JSON.stringify(st.today_posters.map(p=>[p.status,p.run_status,p.detail])));
+      assert.equal(st.today_counts.submitted_waiting_site,3); assert.equal(st.today_counts.live_verified,0,'not live until the listing URL is verified');
+      const rows=await db.queryAll("SELECT site_id, image_hash FROM backlink_daily_posters WHERE day_key='2026-12-04' ORDER BY slot");
+      console.log('POSTERS '+JSON.stringify(rows.map(r=>({site:r.site_id,hash:r.image_hash}))));
+      // Monday: the three are used (one listing each), so only directory 4 gets a poster.
+      const mon=new Date('2026-12-07T05:30:00Z');
+      await S.tick('t',false,mon);
+      for (const c of await content.BacklinkContent.list({status:'PENDING_APPROVAL'})) await content.BacklinkContent.approve(c.id,'staff#reviewer');
+      await S.sync('t');
+      const st2=await S.status(mon);
+      assert.deepEqual(st2.today_posters.map(p=>p.status),['assigned','no_site','no_site']);
+      assert.equal(st2.today_posters[0].site_id,ids[3]);
+      assert.equal(st2.today_posters[0].publication_status,'SUBMITTED_PENDING_REVIEW');
+      const more=await db.queryAll("SELECT site_id, image_hash FROM backlink_daily_posters WHERE day_key='2026-12-07' AND site_id IS NOT NULL");
+      console.log('POSTERS '+JSON.stringify(more.map(r=>({site:r.site_id,hash:r.image_hash}))));
+    `, `CONFIG.BACKLINK_EGRESS_CHECK_URL='${fx.base}/ip'; CONFIG.BACKLINK_MODE='live'; CONFIG.POSTERS_DIR=${JSON.stringify(dir)};`);
+    assert.equal(r.status, 0, r.stderr);
+    // What the websites actually received: 4 submissions, 4 different websites, 4 different posters.
+    assert.equal(fx.received.length, 4, JSON.stringify(fx.received));
+    assert.deepEqual(fx.received.map((x) => x.dir).sort(), [1, 2, 3, 4], 'one submission per website');
+    assert.ok(fx.received.every((x) => x.jpeg), 'every submission carried a JPEG poster');
+    assert.equal(new Set(fx.received.map((x) => x.jpeg)).size, 4, 'every website got a different poster');
+    assert.ok(fx.received.every((x) => x.url.startsWith('https://tenderhub.lk')), 'every listing links to tenderhub.lk');
+    assert.ok(fx.received.every((x) => x.title.length > 10));
+  } finally { fx.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('read-page tries the terms pages, flags rules against bots and stays on the site domain', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+  const server = http.createServer((req, res) => {
+    const pad = ' Lorem ipsum dolor sit amet, consectetur adipiscing elit.'.repeat(12);
+    if (req.url === '/terms-of-service') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<h1>Terms</h1><p>${pad}</p><p>You may not access the website via any automated means, including bots.</p><p>Featured listing $19 one-time.</p>`); }
+    if (req.url === '/about') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>Free listings. No account needed.</p>'); }
+    res.writeHead(404); res.end('nope');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r = await runAsync(`
+      const { readSitePage } = require('./dist/services/backlinks/form-inspect.js');
+      const site = await reg.BacklinkRegistry.create({ name: 'Dir', url: '${base}/' }, 't');
+      const t = await readSitePage(site.id, undefined, 't');
+      assert.equal(t.url, '${base}/terms-of-service');
+      const flags = t.flags.map((f) => f.flag);
+      assert.ok(flags.includes('forbids_automation'), JSON.stringify(t.flags));
+      assert.ok(flags.includes('paid'));
+      assert.ok(t.tried.length >= 2, 'tried /terms first');
+      const a = await readSitePage(site.id, '/about', 't');
+      assert.deepEqual(a.flags, []);
+      await assert.rejects(readSitePage(site.id, 'https://evil.example.com/terms', 't'), /must be on/);
+    `);
+    assert.equal(r.status, 0, r.stderr);
+  } finally { server.close(); }
+});
+
+test('a form the site refuses (validation error) is recorded as failed, not as submitted', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+  const form = (err) => `<form method="post" action="/add">${err ? '<p class="err">Please fix the highlighted fields before submitting.</p>' : ''}<input id="t" name="title"><input id="u" name="url"><button id="go" type="submit">Submit for review</button></form>`;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ip') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ip":"127.0.0.1"}'); }
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(form(req.method === 'POST'));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const r = await runAsync(`
+      const content=require('./dist/services/backlinks/content.js');
+      const worker=require('./dist/services/backlinks/worker.js');
+      const site=await reg.BacklinkRegistry.create({name:'Strict',url:'https://strict.example.lk/',publish_config:{url:'${base}/add',no_login:true,fields:{'#t':'title','#u':'url'},submit_selector:'#go'}},'t');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+      const c=await content.BacklinkContent.generate(site.id,{kind:'company_profile'},'t');
+      await content.BacklinkContent.approve(c.id,'staff#reviewer');
+      const pub=await worker.BacklinkWorker.queue(c.id,'live','staff#reviewer');
+      await worker.BacklinkWorker.runDue(1,'t');
+      const row=await db.queryOne('SELECT status,last_error FROM backlink_publications WHERE id=?',[pub.id]);
+      assert.notEqual(row.status,'SUBMITTED_PENDING_REVIEW',row.last_error);
+      assert.match(row.last_error||'',/refused the form/);
+    `, "CONFIG.BACKLINK_MODE='live';");
+    assert.equal(r.status, 0, r.stderr);
+  } finally { server.close(); }
 });
