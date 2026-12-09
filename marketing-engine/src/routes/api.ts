@@ -41,6 +41,7 @@ router.delete("/backlinks/verification/sessions/:sessionId", BacklinksController
 router.post("/backlinks/bulk/start", BacklinksController.bulkStart);
 router.get("/backlinks/bulk/status", BacklinksController.bulkStatus);
 router.get("/backlinks/bulk/targets", BacklinksController.bulkTargets);
+router.post("/backlinks/bulk/:id/promote", BacklinksController.bulkPromote);
 router.get("/backlinks/summary", BacklinksController.summary);
 router.get("/backlinks/activity", BacklinksController.activity);
 router.get("/backlinks/sites", BacklinksController.sites);
@@ -50,6 +51,8 @@ router.post("/backlinks/sites/import-additional", BacklinksController.importAddi
 router.post("/backlinks/sites/discover", BacklinksController.discoverSites);
 router.get("/backlinks/discovery", BacklinksController.discovery);
 router.get("/backlinks/published-links", BacklinksController.publishedLinks);
+router.get("/backlinks/connector", BacklinksController.connector);
+router.post("/backlinks/connector/reveal", BacklinksController.connectorReveal);
 router.get("/backlinks/published-links/export.xlsx", BacklinksController.publishedExport);
 router.post("/backlinks/discovery/check", BacklinksController.checkFreeSites);
 router.post("/backlinks/sites/probe-all", BacklinksController.probeAll);

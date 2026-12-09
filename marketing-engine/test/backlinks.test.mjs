@@ -342,6 +342,22 @@ test('worker: an interrupted publish is never retried automatically', () => {
   `));
 });
 
+test('worker: a queued job moves to manual review when automation permission is removed', () => {
+  ok(run(`
+    const network=require('./dist/services/backlinks/network.js');
+    network.BacklinkNetwork.assertHealthy=async()=> '127.0.0.1';
+    const site=await reg.BacklinkRegistry.create({name:'Manual site',url:'https://manual.example'},'t');
+    const item=await content.BacklinkContent.generate(site.id,{kind:'company_profile'},'t');
+    await content.BacklinkContent.approve(item.id,'staff#1');
+    const created=await db.execute("INSERT INTO backlink_publications (site_id,content_id,mode,status,idempotency_key) VALUES (?,?,'live','QUEUED','manual-transition')",[site.id,item.id]);
+    const result=await worker.BacklinkWorker.runDue(1,'t');
+    const publication=await db.queryOne('SELECT status,last_error FROM backlink_publications WHERE id=?',[created.lastInsertRowid]);
+    assert.equal(result.processed,1);
+    assert.equal(publication.status,'AWAITING_MANUAL');
+    assert.match(publication.last_error,/Automation is not enabled/);
+  `, { mode: 'live' }));
+});
+
 // Registration fixture: a site with real sign-up and login forms and its own user table.
 function signupServer() {
   const users = new Map();
@@ -593,7 +609,9 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
       ids.push(site.id);
     }
     await reg.BacklinkRegistry.create({name:'Manual only',url:'https://manual.lk/'},'t');
-    await assert.rejects(S.update({daily_posters:4},'t'),/1 to 3/);
+    await assert.rejects(S.update({daily_posters:11},'t'),/1 to 10/);
+    await S.update({daily_posters:10},'t');
+    assert.equal((await S.settings()).daily_posters,10);
     await S.update({enabled:true,daily_posters:3,per_site_weekly_limit:1,auto_approve:false},'staff#admin');
     assert.equal((await S.status(fri11)).eligible_sites.length,4,'manual site is never eligible');
     assert.equal((await S.tick('t',false,fri9)).note,"Today's posters are not due yet.");
@@ -666,6 +684,8 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     assert.equal(pubs.phoneIntl('777120156'),'+94 77 712 0156');
     assert.equal(pubs.phoneIntl('0777120156'),'+94 77 712 0156');
     assert.equal(pubs.phoneIntl('+94 77 712 0156'),'+94 77 712 0156');
+    assert.equal(pubs.phoneE164('0777120156'),'+94777120156');
+    assert.equal(pubs.phoneE164('+94 77 712 0156'),'+94777120156');
     assert.equal(pubs.phoneIntl('12345'),'12345');
     assert.equal(pubs.phoneLocal('777120156'),'0777120156');
     assert.equal(pubs.phoneLocal('+94 77 712 0156'),'0777120156');
@@ -814,7 +834,7 @@ test('read-page tries the terms pages, flags rules against bots and stays on the
   const server = http.createServer((req, res) => {
     const pad = ' Lorem ipsum dolor sit amet, consectetur adipiscing elit.'.repeat(12);
     if (req.url === '/terms-of-service') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<h1>Terms</h1><p>${pad}</p><p>You may not access the website via any automated means, including bots.</p><p>Featured listing $19 one-time.</p>`); }
-    if (req.url === '/about') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>Free listings. No account needed.</p>'); }
+    if (req.url === '/about') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>Automated submissions are permitted. Free listings. No account needed.</p>'); }
     res.writeHead(404); res.end('nope');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

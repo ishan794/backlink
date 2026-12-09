@@ -282,6 +282,8 @@ export interface FormConfig {
   /** CSS selector → content field ("title" | "description" | "url" | "keywords" | "anchor" | "body") or "=literal". */
   fields: Record<string, string>;
   file_selector?: string;
+  /** Visible proof that an asynchronous file upload has finished. */
+  upload_success_selector?: string;
   submit_selector: string;
   success_selector?: string;
   /** Selector of the site's validation-error message; visible after submit = the form was refused. */
@@ -292,10 +294,17 @@ export interface FormConfig {
   result_link_selector?: string;
   /** Extra image inputs that also get the poster (e.g. logo + cover photo). */
   file_selectors?: string[];
+  /** Image input that needs a square logo: gets the real TenderHub logo on a square brand-blue tile (not the poster). */
+  logo_selector?: string;
   /** Checkboxes to tick (terms the admin already confirmed for this site). */
   check?: string[];
   /** Widget steps run after the fields, e.g. a category search box: type, then click the first suggestion. */
   steps?: Array<{ action: "type" | "click" | "select" | "check" | "wait"; selector: string; value?: string }>;
+  /** Clicks / waits that reveal the form first (e.g. an "Add your company" button opening a modal). Run before the form is checked or filled. */
+  open_steps?: Array<{ action: "click" | "wait"; selector: string }>;
+  /** Multi-step wizard: the submit button only appears after `steps` ran (e.g. a final "Publish now" page).
+   *  The pre-check then skips the submit button, and every run waits for it after the steps instead. */
+  submit_after_steps?: boolean;
   /** The listing form itself creates the account (sign-up fields in the same form), so no prior login is expected. */
   creates_account?: boolean;
   /** A public form that needs no account or session (anonymous free listing). One listing per site, like creates_account. */
@@ -337,6 +346,12 @@ export function phoneIntl(phone?: string) {
   return d.length === 9 ? `+94 ${d.slice(0, 2)} ${d.slice(2, 5)} ${d.slice(5)}` : phone;
 }
 
+/** The same number as one unbroken string ("+94777120156"): for forms that allow only "+" and digits. */
+export function phoneE164(phone?: string) {
+  const v = phoneIntl(phone);
+  return v ? v.replace(/[^\d+]/g, "") : undefined;
+}
+
 /** The saved Sri Lankan phone number in local form ("777120156" → "0777120156"); other numbers unchanged. */
 export function phoneLocal(phone?: string) {
   if (!phone) return undefined;
@@ -352,7 +367,11 @@ function fieldValue(content: any, key: string, secret: SiteSecret | null): strin
       : key === "account.password" ? secret?.password
       : key === "account.name" ? (extra.full_name || extra.company)
       : key === "profile.phone_intl" ? phoneIntl(extra.phone)
+      : key === "profile.phone_e164" ? phoneE164(extra.phone)
       : key === "profile.phone_local" ? phoneLocal(extra.phone)
+      // Same split as sign-up forms (register.ts): the saved full name gives first / last name.
+      : key === "profile.first_name" ? (extra.first_name || extra.full_name?.trim().split(/\s+/)[0])
+      : key === "profile.last_name" ? (extra.last_name || extra.full_name?.trim().split(/\s+/).slice(1).join(" ") || undefined)
       : extra[key.slice("profile.".length)];
     if (!v) throw new PublishError(key.startsWith("account.")
       ? `The site's credential has no ${key.slice(8)}. Set it in the admin panel.`
@@ -360,6 +379,24 @@ function fieldValue(content: any, key: string, secret: SiteSecret | null): strin
     return v;
   }
   return ({ title: content.title, description: content.description, body: markdownBody(content), url: content.target_url, keywords: content.keywords || "", anchor: content.anchor_text } as Record<string, string>)[key] ?? "";
+}
+
+/**
+ * A square 512x512 PNG for forms that require a square logo: the real white
+ * TenderHub wordmark (public/templates) centred on the brand blue. Made once
+ * and kept in storage; nothing new is drawn or made up.
+ */
+export async function squareLogo(): Promise<string> {
+  const file = path.join(CONFIG.BACKLINK_ARTIFACTS_DIR, "tenderhub-logo-square.png");
+  if (fs.existsSync(file)) return file;
+  const src = path.resolve(process.cwd(), "public/templates", "tenderhub-logo-white.png");
+  if (!fs.existsSync(src)) throw new PublishError("The TenderHub logo asset is missing (public/templates/tenderhub-logo-white.png).");
+  const sharp = (await import("sharp")).default;
+  const mark = await sharp(src).resize({ width: 420 }).png().toBuffer();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  await sharp({ create: { width: 512, height: 512, channels: 4, background: "#0056D2" } })
+    .composite([{ input: mark, gravity: "center" }]).png().toFile(file);
+  return file;
 }
 
 async function fillForm(page: any, cfg: FormConfig, content: any, secret: SiteSecret | null) {
@@ -379,11 +416,16 @@ async function fillForm(page: any, cfg: FormConfig, content: any, secret: SiteSe
     const el = page.locator(step.selector).first();
     if (step.action === "type") { await el.fill(""); await el.pressSequentially(fieldValue(content, step.value || "", secret), { delay: 40 }); }
     else if (step.action === "click") await el.click({ timeout: 10_000 });
-    else if (step.action === "select") await el.selectOption({ label: step.value || "" }).catch(() => el.selectOption(step.value || ""));
+    else if (step.action === "select") {
+      // Same value keys as a "type" step ("=literal", profile.*), not the raw mapping text.
+      const v = fieldValue(content, step.value || "", secret);
+      await el.selectOption({ label: v }, { timeout: 10_000 }).catch(() => el.selectOption(v, { timeout: 10_000 }));
+    }
     else if (step.action === "check") await el.check();
     else if (step.action === "wait") await el.waitFor({ state: "visible", timeout: 10_000 });
   }
   for (const selector of cfg.check || []) await page.locator(selector).first().check();
+  if (cfg.logo_selector) await page.locator(cfg.logo_selector).first().setInputFiles(await squareLogo());
   if (content.poster_path && fs.existsSync(content.poster_path)) {
     for (const selector of [cfg.file_selector, ...(cfg.file_selectors || [])].filter(Boolean) as string[]) {
       await page.locator(selector).first().setInputFiles(content.poster_path);
@@ -392,6 +434,20 @@ async function fillForm(page: any, cfg: FormConfig, content: any, secret: SiteSe
     // to finish so the form is submitted with the image, not without it.
     await page.waitForFunction(() => !/\buploading\b/i.test(document.body.innerText), undefined, { timeout: 60_000, polling: 500 }).catch(() => undefined);
     await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+    if (cfg.upload_success_selector) {
+      await page.locator(cfg.upload_success_selector).first().waitFor({ state: "visible", timeout: 60_000 })
+        .catch(() => { throw new PublishError("Poster upload did not finish; the listing was not submitted.", true); });
+    }
+  }
+}
+
+/** Reveal a form hidden behind a button or modal; only clicks and waits, never typing. */
+async function openForm(page: any, cfg: FormConfig) {
+  for (const step of cfg.open_steps || []) {
+    const el = page.locator(`${step.selector} >> visible=true`).first();
+    if (step.action === "click") await el.click({ timeout: 10_000 });
+    else await el.waitFor({ state: "visible", timeout: 10_000 });
+    await page.waitForTimeout(500);
   }
 }
 
@@ -410,8 +466,9 @@ const browserForm: Publisher = {
       if (check.challenge !== "none") throw new PublishError(check.reason, false, false, true);
       if (!res || res.status() >= 400) throw new PublishError(`Publishing page returned HTTP ${res?.status() ?? "no response"}.`, (res?.status() || 0) >= 500);
       if (check.loginForm && !cfg.creates_account && !cfg.no_login) throw new PublishError("Publishing page shows a login form: the session has expired. Re-authenticate.", false, false, true);
+      await openForm(page, cfg).catch((e: Error) => { throw new PublishError(`Could not open the form: ${e.message.split(/\r?\n/)[0]}`); });
       const missing: string[] = [];
-      for (const sel of [...Object.keys(cfg.fields), cfg.submit_selector]) {
+      for (const sel of [...Object.keys(cfg.fields), ...(cfg.submit_after_steps ? [] : [cfg.submit_selector])]) {
         if (!await page.locator(sel).first().isVisible().catch(() => false)) missing.push(sel);
       }
       if (missing.length) throw new PublishError(`Form fields not found: ${missing.join(", ")}. The site may have changed.`);
@@ -430,7 +487,17 @@ const browserForm: Publisher = {
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
       const first = await pageChallenge(page);
       if (first.challenge !== "none") throw new PublishError(first.reason, false, false, true);
+      await openForm(page, cfg);
       await fillForm(page, cfg, content, secret);
+      if (cfg.submit_after_steps) {
+        // The wizard's last page must show the submit button; tested in test mode too, so a test proves the whole path.
+        const ready = await page.locator(cfg.submit_selector).first().waitFor({ state: "visible", timeout: 15_000 }).then(() => true, () => false);
+        if (!ready) {
+          const file = artifactFile(site.id, "form-steps.png");
+          await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
+          throw new PublishError(`The submit button (${cfg.submit_selector}) did not appear after the form steps. Nothing was submitted; check ${path.basename(file)} and the mapping.`);
+        }
+      }
       if (mode === "test") {
         const file = artifactFile(site.id, "form-filled.png");
         await page.screenshot({ path: file, fullPage: true });

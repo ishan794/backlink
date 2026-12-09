@@ -98,6 +98,10 @@ export const isTestMode = () => CONFIG.BACKLINK_MODE !== "live";
 export function isPaidOnly(cost: string | null | undefined): boolean {
   const v = String(cost || "").toLowerCase();
   if (!v.trim()) return false;
+  // A free account or an existing-listing claim is not a free new backlink.
+  if (/free basic \(no link\).*website link\s*=\s*paid/.test(v)
+    || /new listing.*(?:usd|\$|lkr).*existing claims free/.test(v)
+    || /^paid(?: membership)?;.*free to pitch/.test(v)) return true;
   if (/\bfree\b|lkr\s?0\b|\$\s?0\b|no fee/.test(v)) return false;
   return /\bpaid\b|\bfee\b|usd|\$|lkr|pricing|price|membership|checkout/.test(v);
 }

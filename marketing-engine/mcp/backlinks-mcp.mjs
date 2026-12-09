@@ -318,7 +318,7 @@ const TOOLS = {
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 25 } }),
     run: (a) => api("POST", "/monitor/run", { limit: a.limit || 25, older_than_hours: 0 }),
   },
-  // ---- Daily posters (3 posters, 3 websites) ----
+  // ---- Daily posters (up to 10 posters, 10 websites) ----
   backlinks_schedule_status: {
     readOnly: true,
     description: "Daily poster batch: on/off, posters per day (3), posting days and hour (Sri Lanka time), today's posters with the website each went to and its status, per-day counts (posters generated, websites selected, awaiting approval, submitted and waiting for the site, verified live, needs check, failed, no website), eligible websites left and unused poster designs.",
@@ -326,7 +326,7 @@ const TOOLS = {
     run: () => api("GET", "/schedule"),
   },
   backlinks_schedule_make_next_ad: {
-    description: "Make today's posters now instead of waiting for the hour: up to 3 unique TenderHub posters, each given to a different eligible website (one poster, one website). Runs once per day; calling it again only finishes slots that are not done. Each ad waits for approval; publishing follows the engine's mode.",
+    description: "Make today's posters now instead of waiting for the hour: up to 10 unique TenderHub posters, each given to a different eligible website (one poster, one website). Runs once per day; calling it again only finishes slots that are not done. Each ad waits for approval; publishing follows the engine's mode.",
     inputSchema: obj(),
     run: () => api("POST", "/schedule/run"),
   },
@@ -356,7 +356,7 @@ const TOOLS = {
     ].join(" "),
     inputSchema: obj({
       site_id: id(),
-      publish_config: { type: "object", description: "{ url, fields, steps?, check?, file_selector?, file_selectors?, submit_selector, success_selector?, failure_selector? (validation-error message: visible after submit = refused), result_link_selector?, creates_account?, no_login? }" },
+      publish_config: { type: "object", description: "{ url, fields, steps?, check?, file_selector?, file_selectors?, submit_selector, success_selector?, failure_selector? (validation-error message: visible after submit = refused), result_link_selector?, open_steps? (click/wait steps that reveal the form, e.g. open a modal), submit_after_steps? (true for wizards whose submit button only appears after the steps), upload_success_selector?, logo_selector? (image input that needs a square logo: gets the real TenderHub logo on a square brand-blue tile), creates_account?, no_login? }" },
       content_rules: { type: "object", description: "Optional { max_title, max_description, min_description, format: plain|markdown, poster_format: portrait|square|landscape }" },
     }, ["site_id", "publish_config"]),
     run: (a) => {
@@ -367,7 +367,9 @@ const TOOLS = {
       if (!str(c.submit_selector)) throw new ToolError("publish_config.submit_selector is required.");
       if (c.steps && !(Array.isArray(c.steps) && c.steps.every((s) => s && ["type", "click", "select", "check", "wait"].includes(s.action) && str(s.selector)))) throw new ToolError("steps: each needs action (type|click|select|check|wait) and selector.");
       if (c.check && !(Array.isArray(c.check) && c.check.every(str))) throw new ToolError("check must be a list of selectors.");
-      const allowed = ["url", "fields", "steps", "check", "file_selector", "file_selectors", "submit_selector", "success_selector", "failure_selector", "result_link_selector", "success_url_pattern", "creates_account", "no_login", "one_listing"];
+      if (c.open_steps && !(Array.isArray(c.open_steps) && c.open_steps.every((s) => s && ["click", "wait"].includes(s.action) && str(s.selector)))) throw new ToolError("open_steps: each needs action (click|wait) and selector.");
+      if (c.submit_after_steps !== undefined && typeof c.submit_after_steps !== "boolean") throw new ToolError("submit_after_steps must be true or false.");
+      const allowed = ["url", "open_steps", "submit_after_steps", "upload_success_selector", "logo_selector", "fields", "steps", "check", "file_selector", "file_selectors", "submit_selector", "success_selector", "failure_selector", "result_link_selector", "success_url_pattern", "creates_account", "no_login", "one_listing"];
       const extra = Object.keys(c).filter((k) => !allowed.includes(k));
       if (extra.length) throw new ToolError(`Unknown publish_config keys: ${extra.join(", ")}`);
       return api("PUT", `/sites/${a.site_id}`, { publish_config: c, ...(a.content_rules ? { content_rules: a.content_rules } : {}) });

@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+const require = createRequire(import.meta.url);
 
 async function exercise(databasePath) {
   const assert = require('node:assert/strict');
   process.env.DATABASE_PATH = databasePath;
   const { BacklinkRegistry } = require('./dist/services/backlinks/registry.js');
   const { discoverFreeSites, runDiscoveryIfDue, discoveryStatus } = require('./dist/services/backlinks/discovery.js');
+  const { execute } = require('./dist/db/database.js');
+  const { finalVerification } = require('./dist/services/backlinks/worker.js');
   const now = new Date();
   const lastChecked = now.toISOString().slice(0, 10);
   const row = (id, overrides = {}, url = `https://${id}.example.org/submit`) => ({
@@ -64,6 +69,19 @@ async function exercise(databasePath) {
     assert.ok(status.candidates.every(c => c.stage === 'added' && c.run_id === status.runs[0].id && !c.automated));
     assert.equal(status.summary.waiting_check, 5);
     assert.ok(sites.every(site => !['paid', 'captcha', 'badge', 'restricted-region', 'private', 'insecure'].includes(site.name)));
+    await execute("UPDATE backlink_discovery_candidates SET verdict = 'blocked', verdict_reason = 'Terms forbid bots.' WHERE site_id = ?", [allowed.id]);
+    await assert.rejects(BacklinkRegistry.setAutomationPolicy(allowed.id, 'api', 'devto', true, 'staff#1'), /finder has not cleared/);
+    const blockedChecks = await finalVerification(await BacklinkRegistry.get(allowed.id), { status: 'APPROVED', title: 'Test', description: 'Test', target_url: 'https://tenderhub.lk/' }, 'test');
+    assert.equal(blockedChecks.at(-1).name, 'finder_verdict');
+    assert.equal(blockedChecks.at(-1).ok, false);
+    await execute("UPDATE backlink_discovery_candidates SET verdict = 'ready_to_map', verdict_reason = 'Clean free form.' WHERE site_id = ?", [allowed.id]);
+    await BacklinkRegistry.setAutomationPolicy(allowed.id, 'api', 'devto', true, 'staff#1');
+    await execute("UPDATE backlink_discovery_candidates SET verdict = 'blocked', verdict_reason = 'Terms changed.' WHERE site_id = ?", [allowed.id]);
+    const paused = await discoveryStatus();
+    const candidate = paused.candidates.find(c => c.site_id === allowed.id);
+    assert.equal(candidate.automated, false);
+    assert.equal(candidate.automation_suspended, true);
+    assert.equal(paused.summary.automated, 0);
   } finally {
     axios.get = realGet;
   }
@@ -79,4 +97,17 @@ test('discovery saves eligible free sites as manual candidates without editing e
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('candidate check rejects signup, mailto and anti-spam forms', () => {
+  const { verdictFor } = require('../dist/services/backlinks/discovery.js');
+  const fields = ['website URL', 'Website name', 'Description'].map(label => ({ visible: true, label }));
+  const form = (action, button, text = '') => ({ challenge: 'none', text, forms: [{ action, fields, submit: [{ text: button }] }] });
+  const terms = { challenge: 'none', flags: [], text: 'Submit your website for free.' };
+  assert.equal(verdictFor(form('https://example.org/submit', 'Submit website'), terms).verdict, 'ready_to_map');
+  assert.equal(verdictFor(form('mailto:team@example.org', 'Submit website'), terms).verdict, 'needs_review');
+  assert.equal(verdictFor(form('https://example.org/register', 'Sign up'), terms).verdict, 'needs_review');
+  assert.equal(verdictFor(form('https://example.org/submit', 'Submit website', 'Quick check: 8 + 6 = ? Helps us block spam'), terms).verdict, 'blocked');
+  assert.equal(verdictFor(form('https://example.org/submit', 'Submit website'), { ...terms, flags: [{ flag: 'paid' }], text: 'Premium upgrades cost $19.' }).verdict, 'needs_review');
+  assert.equal(verdictFor(form('https://example.org/submit', 'Submit website'), { ...terms, flags: [{ flag: 'paid' }], text: 'No free listing. Submission requires a payment.' }).verdict, 'blocked');
 });

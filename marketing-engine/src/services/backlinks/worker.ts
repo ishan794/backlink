@@ -27,6 +27,9 @@ export async function finalVerification(site: any, content: any, mode: "test" | 
   if (!add("content_approved", content.status === "APPROVED", content.status === "APPROVED" ? `Approved by ${content.approved_by}.` : `Content status is ${content.status}; approval required.`)) return checks;
   if (!add("mode", mode === "test" || CONFIG.BACKLINK_MODE === "live", mode === "test" ? "Test mode: nothing will be submitted." : CONFIG.BACKLINK_MODE === "live" ? "Live mode enabled." : "Engine is in test mode (BACKLINK_MODE=test); live publishing is disabled.")) return checks;
 
+  const finder = await queryOne<{ verdict: string | null; verdict_reason: string | null }>("SELECT verdict, verdict_reason FROM backlink_discovery_candidates WHERE site_id = ?", [site.id]);
+  if (finder && !add("finder_verdict", finder.verdict === "ready_to_map", finder.verdict === "ready_to_map" ? "Finder form and rules check is ready for staff review." : finder.verdict_reason || "Finder review is incomplete.")) return checks;
+
   const rules: ContentRules = site.content_rules_json ? JSON.parse(site.content_rules_json) : {};
   const lenOk = (!rules.max_title || content.title.length <= rules.max_title)
     && (!rules.max_description || content.description.length <= rules.max_description)
@@ -206,7 +209,11 @@ export class BacklinkWorker {
       return human ? "needs_human" : "failed";
     }
 
-    const publisher = publisherFor(site)!;
+    const publisher = publisherFor(site);
+    if (!publisher) {
+      await finish("AWAITING_MANUAL", { last_error: "Automation is not enabled for this site; a person must publish and record the live URL." }, "PUBLICATION_AWAITING_MANUAL");
+      return "needs_review";
+    }
     const secret = requiresSiteCredential(site) ? await BacklinkCredentials.resolve(site.id) : null;
     try {
       const result = await publisher.publish({ site, content, secret, mode: pub.mode });

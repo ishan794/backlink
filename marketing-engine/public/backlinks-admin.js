@@ -109,6 +109,33 @@
     )) : [el("tr", {}, el("td", { colspan: 4, class: "muted" }, "No mailbox connected."))]));
   }
 
+  // Claude connector card (Accounts). The full URL is a secret: it is fetched only on
+  // a button press, never put in the Results log or a toast, and hidden again on refresh.
+  async function loadConnector() {
+    const c = await api("GET", "/connector").catch((e) => { if (e.message === "Forbidden") throw e; return { configured: false }; });
+    $("#connector-state").replaceChildren(
+      pill(c.configured ? (c.running ? "ready" : "not running") : "not set up", c.configured && c.running ? "ok" : "warn"),
+      c.host ? ` ${c.transport} · ${c.host}` : " Ask an operator to deploy the connector.");
+    $("#connector-url").textContent = c.url_masked || "—";
+    $("#connector-copy").disabled = $("#connector-show").disabled = !c.configured;
+  }
+  async function revealConnector(button) {
+    button.disabled = true;
+    try { const c = await api("POST", "/connector/reveal", {}); if (!c.url) throw new Error("The connector is not set up."); return c.url; }
+    catch (e) { if (e.message !== "Forbidden") toast("Claude connector", e.message, true); return null; }
+    finally { button.disabled = false; }
+  }
+  $("#connector-copy").addEventListener("click", async (e) => {
+    const url = await revealConnector(e.currentTarget);
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); toast("Claude connector", "URL copied. Paste it as the Server URL in Claude's Add custom connector."); }
+    catch { $("#connector-url").textContent = url; toast("Claude connector", "Copy was blocked by the browser; the URL is shown instead."); }
+  });
+  $("#connector-show").addEventListener("click", async (e) => {
+    const url = await revealConnector(e.currentTarget);
+    if (url) $("#connector-url").textContent = url;
+  });
+
   function siteRow(s) {
     const hasCred = s.has_credential;
     const verifying = ["pending_verification", "registration_unclear"].includes(s.account_status);
@@ -309,7 +336,7 @@
       : [el("tr", {}, el("td", { colspan: "7", class: "muted" }, "No finder runs recorded yet. Press “Find free sites”."))]));
     $("#finder-candidates").replaceChildren(...(d.candidates.length ? d.candidates.map((c) => {
       const v = VERDICT[c.verdict];
-      const next = c.automated ? "Automated posting on" : c.verdict === "ready_to_map" ? (c.has_form_mapping ? "Mapped: test fill, then staff enables" : "Map the form (Claude: map-site-form)")
+      const next = c.automation_suspended ? "Automation paused: review this finding" : c.automated ? "Automated posting on" : c.verdict === "ready_to_map" ? (c.has_form_mapping ? "Mapped: test fill, then staff enables" : "Map the form (Claude: map-site-form)")
         : c.verdict === "needs_review" ? "A person reviews the site" : c.verdict === "blocked" ? "Stays manual (not automated)" : "Waiting for the check";
       const recheck = (e) => run(`Check ${c.domain}`, async () => { await api("POST", "/discovery/check", { site_ids: [c.site_id] }); pollFinder(); return "check started"; }, e.target);
       return el("tr", {},
@@ -354,7 +381,7 @@
   }
 
   async function refresh() {
-    try { await Promise.all([loadStatus(), loadMailboxes(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulkTargets(), loadBulk()]); }
+    try { await Promise.all([loadStatus(), loadMailboxes(), loadConnector(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulkTargets(), loadBulk()]); }
     catch (e) { if (e.message !== "Forbidden") result("Refresh", e.message, true); }
     finally { renderStats(); }
   }
@@ -397,7 +424,7 @@
     websites: ["Websites", "Every backlink website: security, sign-in, credentials and publishing permission."],
     automation: ["Today's automation", "Select websites and follow the queued process step by step."],
     finder: ["Free-site finder", "How new free websites are collected, checked and handed to staff."],
-    daily: ["Daily posters", "The 24/7 schedule: up to 3 posters a day, one website each."],
+    daily: ["Daily posters", "The 24/7 schedule: up to 10 posters a day, one website each."],
     posts: ["Posts & published", "Prepared posts, posters and live listing URLs."],
     accounts: ["Accounts", "Shared sign-in identity and the Gmail inbox for verification emails."],
     activity: ["Activity", "Results of your actions and the engine's activity log."],
@@ -561,8 +588,26 @@
 
   let bulkTimer=null, bulkSelected=null, bulkCandidates=[], bulkChoosing=false, bulkActive=false;
   const BULK_ORDER={ready:0,in_queue:1,awaiting_review:2,verify_listing:3,link_recheck:4,needs_person:5,needs_setup:6,blocked:7};
+  // The six groups staff see: one plain question per group ("what happens next?").
+  const BULK_GROUPS=[
+    {key:"live",tone:"ok",label:"Published",desc:"Live TenderHub link verified. Done."},
+    {key:"review",tone:"warn",label:"Waiting for the site",desc:"Submitted. The site's moderators must approve it.",statuses:["awaiting_review","verify_listing"]},
+    {key:"ready",tone:"accent",label:"Ready to submit",desc:"Set up and allowed. The daily schedule submits these.",statuses:["ready","in_queue"]},
+    {key:"person",tone:"warn",label:"Needs a person",desc:"A previous attempt stopped and needs a look.",statuses:["needs_person","link_recheck"]},
+    {key:"setup",tone:"",label:"Needs setup",desc:"No self-serve form mapped yet (news, social, government and other sites).",statuses:["needs_setup"]},
+    {key:"blocked",tone:"bad",label:"Blocked",desc:"CAPTCHA, Cloudflare, paid only or terms forbid bots. Never bypassed.",statuses:["blocked"]}];
+  let bulkLive=[];
+  const groupOf=c=>BULK_GROUPS.find(g=>g.statuses?.includes(c.status))?.key||"setup";
   function bulkReady(c){return c.status==="ready";}
-  function visibleBulkCandidates(){const q=$("#bulk-filter").value.trim().toLowerCase(),status=$("#bulk-state-filter").value;return bulkCandidates.filter(c=>(status==="all"||c.status===status)&&(!q||`${c.name} ${c.domain}`.toLowerCase().includes(q)));}
+  function visibleBulkCandidates(){const q=$("#bulk-filter").value.trim().toLowerCase(),group=$("#bulk-state-filter").value;return bulkCandidates.filter(c=>(group==="all"||groupOf(c)===group)&&(!q||`${c.name} ${c.domain}`.toLowerCase().includes(q)));}
+  function renderBulkCats(){
+    const n=k=>k==="live"?bulkLive.length:bulkCandidates.filter(c=>groupOf(c)===k).length,current=$("#bulk-state-filter").value;
+    $("#bulk-cats").replaceChildren(...BULK_GROUPS.map(g=>el("button",{type:"button",class:"cat "+g.tone+(current===g.key?" on":""),onclick:()=>{
+      if(g.key==="live"){$("#bulk-live").hidden=!$("#bulk-live").hidden;return;}
+      $("#bulk-state-filter").value=current===g.key?"all":g.key;bulkChoosing=true;$("#bulk-select").hidden=false;$("#bulk-progress").hidden=true;renderBulkPicker();$("#bulk-sites").scrollIntoView({behavior:"smooth",block:"start"});}},
+      el("span",{class:"cat-n"},String(n(g.key))),el("strong",{},g.label),el("span",{class:"cat-d"},g.desc))));
+    $("#bulk-live").replaceChildren(el("h3",{},"Published websites"),el("ul",{class:"live-list"},...bulkLive.map(s=>el("li",{},el("strong",{},s.name)," ",s.live_url&&safeUrl(s.live_url)?el("a",{href:safeUrl(s.live_url),target:"_blank",rel:"noopener noreferrer"},s.live_url):s.domain))));
+  }
   function selectBulkDefault(){bulkSelected=new Set(($("#bulk-task").value==="publish"?bulkCandidates.filter(bulkReady):bulkCandidates).map(c=>c.site_id));renderBulkPicker();}
   function selectedBulkCount(){const n=bulkSelected?.size||0;$("#bulk-selected-count").textContent=n+" websites selected";$("#bulk-start").disabled=!n||n>500||bulkActive;}
   function renderBulkPicker(){
@@ -572,20 +617,29 @@
       ?`${bulkCandidates.length} sites have no verified live link: ${ready} can start a new live submission, ${review} are already submitted and await site review. Others need setup, verification or a person.`
       :`Checking selected sites reads site rules and forms. It does not create another submission.`;
     $("#bulk-list-count").textContent=`Showing ${shown.length} of ${bulkCandidates.length} unpublished websites. ${bulkSelected.size} selected across all filters.`;
-    $("#bulk-sites").replaceChildren(...shown.map(c=>el("label",{class:"bulk-choice"},
-      el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);renderBulkPicker();}}),
-      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+c.status.replaceAll("_"," ")),el("span",{class:"sub"},c.reason),c.publication_id?el("a",{href:"#posts"},"View submission #"+c.publication_id):null))));
-    selectedBulkCount();
+    const choice=c=>el("label",{class:"bulk-choice"},
+      el("input",{type:"checkbox",value:c.site_id,checked:bulkSelected.has(c.site_id),disabled:$("#bulk-task").value==="publish"&&!bulkReady(c),onchange:e=>{if(e.target.checked)bulkSelected.add(c.site_id);else bulkSelected.delete(c.site_id);renderBulkPicker();}}),
+      el("span",{},c.name,el("span",{class:"sub"},c.domain+" | "+c.status.replaceAll("_"," ")),el("span",{class:"sub"},c.note?"Note: "+c.note:c.reason),c.publication_id?el("a",{href:"#posts"},"View submission #"+c.publication_id):null));
+    const open=$("#bulk-state-filter").value!=="all"||$("#bulk-filter").value.trim();
+    $("#bulk-sites").replaceChildren(...BULK_GROUPS.filter(g=>g.statuses).map(g=>{const items=shown.filter(c=>groupOf(c)===g.key);if(!items.length)return null;
+      const d=el("details",{class:"bulk-group "+g.tone},el("summary",{},el("strong",{},g.label+" ("+items.length+")"),el("span",{class:"cat-d"}," "+g.desc)),el("div",{class:"bulk-picker"},...items.map(choice)));
+      if(open||g.key==="ready"||g.key==="review")d.open=true;return d;}).filter(Boolean));
+    renderBulkCats();selectedBulkCount();
   }
-  async function loadBulkTargets(){const d=await api("GET","/bulk/targets");bulkCandidates=d.sites.sort((a,b)=>(BULK_ORDER[a.status]??9)-(BULK_ORDER[b.status]??9)||a.name.localeCompare(b.name));if(bulkSelected===null)bulkSelected=new Set(bulkCandidates.filter(bulkReady).map(c=>c.site_id));else{const known=new Set(bulkCandidates.map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>known.has(id)));}renderBulkPicker();}
+  async function loadBulkTargets(){const d=await api("GET","/bulk/targets");bulkLive=d.live||[];bulkCandidates=d.sites.sort((a,b)=>(BULK_ORDER[a.status]??9)-(BULK_ORDER[b.status]??9)||a.name.localeCompare(b.name));if(bulkSelected===null)bulkSelected=new Set(bulkCandidates.filter(bulkReady).map(c=>c.site_id));else{const allowed=new Set(bulkCandidates.filter(c=>$("#bulk-task").value!=="publish"||bulkReady(c)).map(c=>c.site_id));bulkSelected=new Set([...bulkSelected].filter(id=>allowed.has(id)));}renderBulkPicker();}
   function bulkSteps(item,checkOnly){
-    const stopped=["blocked","needs_setup","failed","needs_review"].includes(item.status);
-    const checkComplete=!!item.content_id||!!item.publication_id||["checked","submitted","published","already_submitted"].includes(item.status);
+    const stopped=["blocked","removed","needs_person","needs_setup","failed","needs_review"].includes(item.status);
+    const checkComplete=!['pending','checking'].includes(item.status);
     const accepted=["PUBLISHED","SUBMITTED_PENDING_REVIEW"].includes(item.publication_status);
-    const steps=el("ol",{class:"track"},el("li",{class:"done"},"Queued"),el("li",{class:checkComplete?"done":item.status==="pending"?"":item.status==="checking"?"active":stopped?"bad":"done"},"Site check"));
-    if(checkOnly)return steps;
-    steps.append(el("li",{class:item.content_id?"done":item.status==="preparing"?"active":stopped?"bad":""},item.content_id&&!item.poster_path?"Post ready":"Poster"),
-      el("li",{class:accepted?"done":["publishing","retry_wait"].includes(item.status)?"active":stopped?"bad":""},"Submit"),
+    const steps=el("ol",{class:"track"},el("li",{class:"done"},"Queued"),el("li",{class:checkComplete?"done":item.status==="checking"?"active":""},"Site check"));
+    if(checkOnly){
+      if(item.status==="blocked"||item.status==="removed")steps.append(el("li",{class:"bad"},item.status==="removed"?"Removed":"Blocked"));
+      else if(item.status==="needs_setup"||item.status==="needs_person"||item.status==="needs_review")steps.append(el("li",{class:"active"},"Staff setup"));
+      else steps.append(el("li",{},"Ready"));
+      return steps;
+    }
+    steps.append(el("li",{class:item.poster_path?"done":item.status==="preparing"?"active":""},item.poster_path?"Poster ready":item.content_id?"Post ready":stopped?"No poster":"Poster"),
+      el("li",{class:accepted?"done":["publishing","retry_wait"].includes(item.status)?"active":""},accepted?"Submitted":stopped?"Not submitted":"Submit"),
       el("li",{class:item.publication_status==="PUBLISHED"?"done":accepted?"active":""},"Site review"),
       el("li",{class:item.link_status==="LIVE"?"done":""},"Live verified"));return steps;
   }
@@ -593,14 +647,33 @@
     if(!sessionStorage.getItem(KEY))return;
     const d=await api("GET","/bulk/status");clearTimeout(bulkTimer);bulkActive=d.active;selectedBulkCount();
     const show=!!d.run&&!bulkChoosing;$("#bulk-select").hidden=show;$("#bulk-progress").hidden=!show;$("#bulk-new").disabled=d.active;
-    const c=d.counts;
+    const c=d.counts||{};
+    const checkOnly=d.run?.action==="check_only";
+    const total=c.total||0,processed=Math.min(c.processed||0,total);
+    const submitted=c.submitted||0,published=c.published||0,verified=c.live_verified||0;
+    const percent=total?Math.round(processed/total*100):0;
+    $("#workflow-run-progress").hidden=!d.run;
+    if(d.run){
+      const phase=checkOnly?"Site checks":c.active?"Processing sites":verified===total&&total?"Live and verified":published?"Published; verifying links":submitted?"Submitted; awaiting site review":(c.new_submissions||0)?"Submissions sent; awaiting site review":"Processing sites";
+      $("#workflow-run-label").textContent="Run #"+d.run.id+" · "+phase;
+      const workflowPercent=checkOnly?percent:total?Math.min(99,Math.round((processed+submitted+verified)/total*100)):0;
+      $("#workflow-run-percent").textContent=workflowPercent+"%";
+      $("#workflow-run-bar").value=workflowPercent;
+      $("#workflow-run-bar").textContent=workflowPercent+"%";
+      $("#workflow-run-detail").textContent=checkOnly
+        ?processed+" of "+total+" sites checked · "+(c.promotable||0)+" ready to submit. This run does not submit posts."
+        :processed+" of "+total+" sites processed · "+(c.new_submissions||0)+" new submissions · "+submitted+" awaiting review · "+verified+" links verified. Progress reaches 100% when all sites are verified live.";
+    }
+    $("#bulk-promote").hidden=!checkOnly||!(c.promotable>0)||d.active;
     $("#nav-count-bulk").textContent=d.active?String((c.total||0)-(c.processed||0)):"";
-    $("#bulk-status").textContent=d.run?"Run #"+d.run.id+" | "+d.run.status+" | "+(c.processed||0)+"/"+(c.total||0)+" processed | "+(c.new_submissions||0)+" new submissions | "+((c.blocked||0)+(c.needs_setup||0)+(c.failed||0)+(c.needs_review||0))+" need attention":"";
+    $("#bulk-status").textContent=!d.run?"":checkOnly
+      ?"Run #"+d.run.id+" | read-only check "+(d.active?"running":"complete")+" | "+(c.processed||0)+"/"+(c.total||0)+" checked | "+(c.promotable||0)+" ready to submit"+(!d.active&&!(c.promotable>0)?". Configure an eligible site in Websites or Finder before starting a live run.":"")
+      :"Run #"+d.run.id+" | "+d.run.status+" | "+(c.processed||0)+"/"+(c.total||0)+" processed | "+(c.new_submissions||0)+" new submissions | "+((c.blocked||0)+(c.needs_person||0)+(c.needs_setup||0)+(c.failed||0)+(c.needs_review||0))+" need attention";
     $("#bulk-items").replaceChildren(...d.items.map(item=>el("tr",{},
       el("td",{},item.site_name||item.domain,el("span",{class:"sub"},item.domain)),
       el("td",{},bulkSteps(item,d.run.action==="check_only")),
       el("td",{},pill(item.status),el("span",{class:"sub"},item.reason||"Waiting for the engine"),item.publication_status?el("span",{class:"sub"},item.publication_status):null,item.content_id?el("a",{href:"#posts"},"View post #"+item.content_id):null),
-      el("td",{},item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):item.publication_id?"Not public yet":"No submission"))));
+      el("td",{},checkOnly?"Read-only check":item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):item.publication_id?"Not public yet":"No submission"))));
     if(d.active||d.items.some(i=>i.publication_status==="SUBMITTED_PENDING_REVIEW"))bulkTimer=setTimeout(()=>void loadBulk().catch(()=>{}),d.active?4000:30000);
   }
   $("#bulk-task").addEventListener("change",selectBulkDefault);
@@ -610,6 +683,7 @@
   $("#bulk-select-all").addEventListener("click",()=>{$("#bulk-task").value="check_only";bulkSelected=new Set(visibleBulkCandidates().map(c=>c.site_id));renderBulkPicker();});
   $("#bulk-select-none").addEventListener("click",()=>{bulkSelected.clear();renderBulkPicker();});
   $("#bulk-new").addEventListener("click",()=>{bulkChoosing=true;$("#bulk-select").hidden=false;$("#bulk-progress").hidden=true;selectedBulkCount();});
+  $("#bulk-promote").addEventListener("click",e=>run("Continue selected sites with live publishing",async()=>{const current=await api("GET","/bulk/status");if(!current.run||current.run.action!=="check_only")throw new Error("This run is already in live mode.");const result=await api("POST","/bulk/"+current.run.id+"/promote",{approve_content:true});await loadBulk();return "Run #"+result.run.id+" will submit only on configured, permitted sites. Existing submissions are not duplicated.";},e.target));
   $("#bulk-start").addEventListener("click",e=>run("Start selected automation",async()=>{
     const action=$("#bulk-task").value;
     const d=await api("POST","/bulk/start",{count:bulkSelected.size,site_ids:[...bulkSelected],action,approve_content:action==="publish"});

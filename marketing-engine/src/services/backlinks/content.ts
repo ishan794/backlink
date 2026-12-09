@@ -241,7 +241,9 @@ export class BacklinkContent {
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[(start + i) % candidates.length];
       const text = sanitizeMarketingText(c.description, target);
-      if (own.some((d) => similarity(d, text) >= SIMILARITY_LIMIT)) continue; // this site already has (nearly) this text
+      // Compare what would really be saved: a short site limit clips different variants to the same words.
+      const saved = clip(text, rules.max_description);
+      if (own.some((d) => similarity(d, text) >= SIMILARITY_LIMIT || similarity(d, saved) >= SIMILARITY_LIMIT)) continue; // this site already has (nearly) this text
       compared = true;
       const maxSim = existing.reduce((m, e) => Math.max(m, similarity(text, e.description)), 0);
       if (maxSim < SIMILARITY_LIMIT) { chosen = c; break; }

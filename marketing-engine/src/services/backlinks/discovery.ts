@@ -147,28 +147,51 @@ export async function runDiscoveryIfDue(now = new Date()) {
 // (nothing typed, clicked or submitted) and writes a verdict hint. A verdict
 // never enables publishing: switching a site to automated posting stays with staff.
 type Verdict = "ready_to_map" | "needs_review" | "blocked";
-const FREE_PLAN = /\bfree (listing|submission|plan|tier|option|launch|basic|forever|to (list|submit))|submit (for|it for) free|list (for|it for) free|\$\s?0\b|100% free|always free|free, always/i;
+const FREE_PLAN = /(?<!no )\bfree (listing|submission|plan|tier|option|launch|basic|forever|to (list|submit))|submit (for|it for) free|list (for|it for) free|\$\s?0\b|100% free|always free|free, always/i;
+const PAID_ONLY = /\b(?:paid only|no free (?:plan|listing|submission|tier)|(?:listing|submission|launch) (?:requires?|costs?) (?:a )?(?:payment|fee)|payment (?:is )?required (?:to|for) (?:submit|list|launch))\b/i;
 let checking: Promise<{ checked: number }> | undefined;
 let checkingSite: number | null = null;
 
-function verdictFor(form: any, terms: any): { verdict: Verdict; reason: string } {
+export function verdictFor(form: any, terms: any): { verdict: Verdict; reason: string } {
   const challenge = form?.challenge !== "none" ? form?.challenge : terms?.challenge !== "none" ? terms?.challenge : null;
   if (challenge) return { verdict: "blocked", reason: `Security check (${challenge}) on the site. It is never bypassed, so the site is not automated.` };
+  // Arithmetic prompts and honeypots are anti-spam controls even when the
+  // browser challenge detector does not classify them as CAPTCHA widgets.
+  if (/(?:quick|security|spam|human) (?:check|question)|what is \d+\s*[+×x*\-]\s*\d+|helps? us block spam/i.test(form?.text || "")) {
+    return { verdict: "blocked", reason: "The submit page has an anti-spam question. It requires a person and is not automated." };
+  }
   const flags: string[] = (terms?.flags || []).map((f: any) => f.flag);
   if (flags.includes("forbids_automation")) return { verdict: "blocked", reason: "The terms forbid bots or automated submissions." };
   const freePlan = FREE_PLAN.test(`${form?.text || ""} ${terms?.text || ""}`);
-  if (flags.includes("paid") && !freePlan) return { verdict: "blocked", reason: "Only paid plans were found. Free plans only, so the site is not used." };
+  if (flags.includes("paid") && !freePlan) {
+    if (PAID_ONLY.test(`${form?.text || ""} ${terms?.text || ""}`)) return { verdict: "blocked", reason: "Only paid plans were found. Free plans only, so the site is not used." };
+    return { verdict: "needs_review", reason: "Payment or paid upgrades were mentioned. A person must confirm whether a free listing exists." };
+  }
   if (flags.includes("badge_or_reciprocal")) return { verdict: "needs_review", reason: "The terms mention a badge or link back." };
   if (flags.includes("captcha")) return { verdict: "needs_review", reason: "CAPTCHA mentioned on the site. Automation stops if it appears." };
   if (flags.includes("account_required")) return { verdict: "needs_review", reason: "An account is needed. Sign-up needs staff OK." };
-  const fields = Math.max(0, ...((form?.forms || []) as any[]).map((f) => (f.fields || []).filter((x: any) => x.visible).length));
-  if (fields >= 3) return { verdict: "ready_to_map", reason: `Public form with ${fields} fields and clean terms${flags.includes("paid") ? "; paid upgrades exist, so map the free plan only" : ""}. Map the form; staff then decides on automation.` };
-  return { verdict: "needs_review", reason: "No submit form on the main page. The submit page must be found first." };
+  const forms = ((form?.forms || []) as any[]).filter((f) => {
+    const fields = (f.fields || []).filter((x: any) => x.visible);
+    const names = fields.map((x: any) => [x.name, x.label, x.placeholder].filter(Boolean).join(" ")).join(" ");
+    const action = String(f.action || "");
+    const buttons = (f.submit || []).map((x: any) => x.text || "").join(" ");
+    return fields.length >= 3 && !/^mailto:/i.test(action)
+      && /(?:url|website|site link|product link)/i.test(names)
+      && /(?:name|title)/i.test(names)
+      && /(?:description|about|summary|tagline)/i.test(names)
+      && !/(?:sign ?up|register|log ?in|contact|subscribe)/i.test(buttons);
+  });
+  if (forms.length) {
+    const fields = Math.max(...forms.map((f) => f.fields.filter((x: any) => x.visible).length));
+    return { verdict: "ready_to_map", reason: `Website submission form with ${fields} fields and clean terms${flags.includes("paid") ? "; paid upgrades exist, so map the free plan only" : ""}. Map the form; staff then decides on automation.` };
+  }
+  return { verdict: "needs_review", reason: "No usable website submission form found. Locate the actual submit page and check its rules." };
 }
 
 async function checkOne(siteId: number, actor: string) {
   checkingSite = siteId;
   await execute("INSERT OR IGNORE INTO backlink_discovery_candidates (site_id, stage) VALUES (?, 'added')", [siteId]);
+  const previous = await queryOne<{ verdict: Verdict | null }>("SELECT verdict FROM backlink_discovery_candidates WHERE site_id = ?", [siteId]);
   await execute("UPDATE backlink_discovery_candidates SET stage = 'checking' WHERE site_id = ?", [siteId]);
   let form: any = null, terms: any = null, outcome: { verdict: Verdict; reason: string };
   try {
@@ -176,6 +199,11 @@ async function checkOne(siteId: number, actor: string) {
     terms = form.challenge === "none" ? await readSitePage(siteId, undefined, actor) : { challenge: "none", flags: [] };
     outcome = verdictFor(form, terms);
   } catch (error) {
+    if (previous?.verdict) {
+      await execute("UPDATE backlink_discovery_candidates SET stage = 'checked' WHERE site_id = ?", [siteId]);
+      await logActivity("backlink_sites", siteId, "FREE_SITE_RECHECK_FAILED", actor, { reason: error instanceof Error ? error.message.slice(0, 160) : "unknown error" });
+      return;
+    }
     outcome = { verdict: "needs_review", reason: `Automatic check failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}` };
   }
   const fields = Math.max(0, ...((form?.forms || []) as any[]).map((f) => (f.fields || []).filter((x: any) => x.visible).length));
@@ -189,6 +217,9 @@ async function checkOne(siteId: number, actor: string) {
     await BacklinkRegistry.update(siteId, { notes: `${line}\n${(site.notes || "").replace(/^Auto-check \d{4}-\d{2}-\d{2}:[^\n]*\n?/, "")}` }, actor, false);
   }
   await logActivity("backlink_sites", siteId, "FREE_SITE_CHECKED", actor, { verdict: outcome.verdict });
+  if (outcome.verdict === "blocked") {
+    await BacklinkRegistry.exclude(siteId, outcome.reason, actor);
+  }
 }
 
 /** Checks the given candidates, or every finder candidate not checked yet (up to 10). One check at a time. */
@@ -216,7 +247,8 @@ export async function discoveryStatus() {
     EXISTS(SELECT 1 FROM backlink_publications p WHERE p.site_id=s.id AND p.mode='live' AND p.status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW')) AS has_live_submission
     FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id = c.site_id ORDER BY c.id DESC LIMIT 60`))
     .map((c) => ({ ...c, terms_flags: c.terms_flags ? JSON.parse(c.terms_flags) : [], has_form_mapping: !!c.has_form_mapping, has_live_submission: !!c.has_live_submission,
-      automated: c.automation_policy && c.automation_policy !== "manual" }));
+      automated: c.automation_policy && c.automation_policy !== "manual" && c.verdict === "ready_to_map",
+      automation_suspended: c.automation_policy && c.automation_policy !== "manual" && c.verdict !== "ready_to_map" }));
   const count = (v: string) => candidates.filter((c) => c.verdict === v).length;
   return {
     source: CATALOG, finding: !!running, checking: !!checking, checking_site_id: checkingSite,

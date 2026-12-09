@@ -12,7 +12,7 @@ import { BacklinkError, logActivity, sqlNow, isPaidOnly } from "./common.js";
 
 /**
  * Daily poster batch. On each posting day (Sri Lanka time, from slot_hour) the
- * engine makes `daily_posters` (default 3) TenderHub posters and gives each one
+ * engine makes `daily_posters` (up to 10) TenderHub posters and gives each one
  * to a different eligible website: one poster, one website. Rules:
  *   - a poster design (headline × sub line × colour) and an image are never
  *     used twice (unique indexes on backlink_daily_posters);
@@ -26,8 +26,8 @@ import { BacklinkError, logActivity, sqlNow, isPaidOnly } from "./common.js";
  *   - if fewer websites are eligible than posters, the remaining posters are
  *     still made and recorded as "no website" — nothing else is submitted.
  * Every ad waits for approval unless an admin switched auto-approve on. Rows
- * are keyed by (day, slot), so restarts and redeploys never make a fourth
- * poster or post twice.
+ * are keyed by (day, slot), so restarts and redeploys never duplicate a
+ * poster or post.
  */
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const COLOMBO_OFFSET_MS = 5.5 * 3600_000;
@@ -114,7 +114,7 @@ export class BacklinkSchedule {
     };
     const next = {
       enabled: input.enabled ?? cur.enabled,
-      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, 3, "Posters per day"),
+      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, 10, "Posters per day"),
       per_site_weekly_limit: input.per_site_weekly_limit === undefined ? cur.per_site_weekly_limit : int(input.per_site_weekly_limit, 1, 5, "Ads per site per week"),
       auto_approve: input.auto_approve ?? cur.auto_approve,
       slot_days: input.slot_days === undefined ? cur.slot_days : input.slot_days.map((d) => String(d).toLowerCase().slice(0, 3)).filter((d) => (WEEKDAYS as readonly string[]).includes(d)),

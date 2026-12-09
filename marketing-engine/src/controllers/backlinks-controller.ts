@@ -20,6 +20,7 @@ import path from "path";
 import { BacklinkSchedule } from "../services/backlinks/schedule.js";
 import { checkCandidates, discoverFreeSites, discoveryStatus } from "../services/backlinks/discovery.js";
 import { publishedRows, publishedXlsx } from "../services/backlinks/export.js";
+import { connectorReveal, connectorStatus } from "../services/backlinks/connector.js";
 import { inspectForm, readSitePage } from "../services/backlinks/form-inspect.js";
 import { queryOne } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
@@ -45,6 +46,7 @@ export class BacklinksController {
   static bulkStart(req: Request,res: Response){return run(res,()=>BacklinkBulk.start(Number(req.body?.count ?? 54),req.body?.approve_content===true,who(req),Array.isArray(req.body?.site_ids)?req.body.site_ids.map(Number):undefined,req.body?.action==='check_only'));}
   static bulkStatus(_req: Request,res: Response){return run(res,()=>BacklinkBulk.status());}
   static bulkTargets(_req: Request,res: Response){return run(res,()=>BacklinkBulk.targets());}
+  static bulkPromote(req: Request,res: Response){return run(res,()=>BacklinkBulk.promote(id(req),who(req),req.body?.approve_content===true));}
   static chromiumCheck(req: Request, res: Response) { return run(res, () => ChromiumVerification.check(id(req),who(req))); }
   static chromiumOpen(req: Request, res: Response) { return run(res, () => ChromiumVerification.open(id(req),who(req))); }
   static chromiumStatus(req: Request, res: Response) { return run(res, () => ChromiumVerification.status(String(req.params.sessionId))); }
@@ -149,6 +151,9 @@ export class BacklinksController {
   static runAccounts(req: Request, res: Response) { return run(res, () => BacklinkAccounts.runDue(Number(req.body?.limit) || 3, who(req))); }
   // Gmail mailbox for verification emails (app password is write-only)
   static mailboxes(_req: Request, res: Response) { return run(res, () => BacklinkMailbox.list()); }
+  /** Claude custom connector: status and masked URL; the full URL only through connectorReveal (logged). */
+  static connector(_req: Request, res: Response) { return run(res, () => connectorStatus()); }
+  static connectorReveal(req: Request, res: Response) { return run(res, () => connectorReveal(who(req))); }
   static setMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.set(req.body || {}, who(req))); }
   static testMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.test(String(req.body?.email || ""), who(req))); }
   static removeMailbox(req: Request, res: Response) { return run(res, async () => { await BacklinkMailbox.remove(String(req.body?.email || ""), who(req)); return { removed: true }; }); }
@@ -156,7 +161,8 @@ export class BacklinksController {
     return run(res, async () => {
       const siteId = id(req);
       const f = await BacklinkMailbox.findVerification(siteId, await BacklinkMailbox.registeredSince(siteId));
-      return f.found ? { found: true, subject: f.subject, from: f.from, received: f.received, folder: f.folder, link: maskLink(f.url) } : f;
+      // The code itself is never returned.
+      return f.found ? { found: true, subject: f.subject, from: f.from, received: f.received, folder: f.folder, link: f.code ? "(emailed code)" : maskLink(f.url) } : f;
     });
   }
   static completeEmailVerification(req: Request, res: Response) { return run(res, () => BacklinkMailbox.completeVerification(id(req), who(req))); }

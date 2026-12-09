@@ -1,0 +1,36 @@
+name: Backlink security checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BACKLINK_MODE: test
+      TENDERHUB_BASE_URL: http://127.0.0.1:9
+      TENDERHUB_API_URL: http://127.0.0.1:9/api/v1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build and test
+        working-directory: marketing-engine
+        run: |
+          npm ci
+          npm test
+      - name: Audit runtime dependencies
+        working-directory: marketing-engine
+        run: npm audit --omit=dev --audit-level=high
+      - name: Build standalone image
+        run: docker build -f deploy/docker/Dockerfile -t backlink-engine:ci marketing-engine
+      - name: Verify the image runs as a non-root user
+        run: test "$(docker run --rm --entrypoint id backlink-engine:ci -u)" = 10001

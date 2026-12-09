@@ -140,22 +140,39 @@
     </div>
 
     <!-- ===== Daily posters ===== -->
-    <div class="page" data-section="automation" hidden><div class="page-head"><div><h1>Today's automation</h1><p class="page-sub">Select websites and a task, queue it, and follow each site's progress.</p></div></div><section class="card">
-<h2>Select and track your run</h2>
-<p class="muted">Every website without a currently verified live TenderHub link appears below. This includes submissions awaiting review. Choose a task and websites, then Next; the VPS records each result.</p>
-<ol class="steps"><li>Select task &amp; websites</li><li>Next: queue the run</li><li>Follow each site's progress</li></ol>
+    <div class="page" data-section="automation" hidden><div class="page-head"><div><h1>Today's automation</h1><p class="page-sub">Where every website stands, and what the engine does next.</p></div></div>
+<section class="card"><h2>1. Where every website stands</h2>
+<p class="muted">Click a group to see its websites below.</p>
+<div id="bulk-cats" class="cat-grid"></div>
+<div id="bulk-live" hidden></div></section>
+<section class="card"><h2>2. How a website gets published</h2>
+<div id="workflow-run-progress" class="workflow-run-progress" hidden>
+  <div class="workflow-progress-head"><strong id="workflow-run-label">Run progress</strong><strong id="workflow-run-percent">0%</strong></div>
+  <progress id="workflow-run-bar" max="100" value="0" aria-label="Automation run processing progress">0%</progress>
+  <p id="workflow-run-detail" class="muted"></p>
+</div>
+<ol class="flow">
+<li><b>Find</b><span>The free-site finder adds a candidate website.</span></li>
+<li><b>Check</b><span>Rules, price and security are checked. CAPTCHA, Cloudflare, paid or "no bots" sites stop here.</span></li>
+<li><b>Set up</b><span>The site's form is mapped and an account is made where the terms allow it.</span></li>
+<li><b>Allow</b><span>Staff switch automation on for that site.</span></li>
+<li><b>Submit</b><span>The engine makes a TenderHub poster and submits it once per site.</span></li>
+<li><b>Site review</b><span>The website's own moderators approve the listing.</span></li>
+<li><b>Live</b><span>The engine finds the public page and verifies the TenderHub link.</span></li>
+</ol></section>
+<section class="card"><h2>3. Run automation</h2>
 <div id="bulk-select">
 <label>What should run today? <select id="bulk-task"><option value="publish">Create posters and submit live</option><option value="check_only">Check sites and rules only</option></select></label>
 <p id="bulk-guidance" class="page-sub"></p>
 <p class="muted">Live submission approves the generated TenderHub posts for this selected run. Existing submissions are tracked without creating another listing. Paid or protected sites show the reason they cannot continue.</p>
-<div class="actions"><label>Search unpublished sites <input id="bulk-filter" type="search" placeholder="Name or domain"></label><label>Status <select id="bulk-state-filter"><option value="all">All unpublished</option><option value="ready">Ready to submit</option><option value="awaiting_review">Submitted, awaiting review</option><option value="needs_setup">Needs setup</option><option value="blocked">Blocked</option><option value="needs_person">Needs a person</option><option value="link_recheck">Recheck link</option><option value="verify_listing">Verify listing</option><option value="in_queue">Already queued</option></select></label></div>
+<div class="actions"><label>Search unpublished sites <input id="bulk-filter" type="search" placeholder="Name or domain"></label><label>Group <select id="bulk-state-filter"><option value="all">All not yet live</option><option value="ready">Ready - engine can submit</option><option value="review">Submitted - waiting for the site</option><option value="person">Needs a person</option><option value="setup">Needs setup</option><option value="blocked">Blocked - not automated</option></select></label></div>
 <div class="actions"><button id="bulk-select-ready" type="button" class="ghost">Select new submissions</button><button id="bulk-select-all" type="button" class="ghost">Select all for review</button><button id="bulk-select-none" type="button" class="ghost">Clear selection</button><span id="bulk-selected-count"></span></div>
 <p id="bulk-list-count" class="muted"></p>
-<div id="bulk-sites" class="bulk-picker"></div>
+<div id="bulk-sites"></div>
 <button id="bulk-start" type="button">Next - start selected automation</button>
 </div>
 <div id="bulk-progress" hidden>
-<div class="toolbar"><strong id="bulk-status" role="status" aria-live="polite"></strong><button id="bulk-new" type="button" class="ghost">Choose another run</button></div>
+<div class="toolbar"><strong id="bulk-status" role="status" aria-live="polite"></strong><button id="bulk-promote" type="button" hidden>Continue with live submissions</button><button id="bulk-new" type="button" class="ghost">Choose another run</button></div>
 <div class="table-wrap"><table><thead><tr><th>Website</th><th>Process</th><th>Current result</th><th>Live listing</th></tr></thead><tbody id="bulk-items"></tbody></table></div>
 </div>
 </section></div>
@@ -182,15 +199,15 @@
       </div>
     </div>
     <div class="page" data-section="daily" hidden>
-      <div class="page-head"><div><h1>Daily posters</h1><p class="page-sub">3 posters, 3 websites · runs on the server 24/7 (Sri Lanka time)</p></div></div>
+      <div class="page-head"><div><h1>Daily posters</h1><p class="page-sub">Up to 10 posters, 10 websites · runs on the server 24/7 (Sri Lanka time)</p></div></div>
       <div class="grid2">
         <section class="card">
           <h2>Schedule</h2>
-          <p class="muted">Each posting day it makes up to 3 unique TenderHub posters and gives each to a different eligible website: one poster, one website. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If fewer websites are eligible, the extra posters are made but nothing else is submitted.</p>
+          <p class="muted">Each posting day it makes up to 10 unique TenderHub posters and gives each to a different eligible website: one poster, one website. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If fewer websites are eligible, the extra posters are made but nothing else is submitted.</p>
           <form id="schedule-form" class="schedule">
             <label class="inline"><input name="enabled" type="checkbox"> Schedule on</label>
             <div class="row3">
-              <label>Posters per day <input name="daily_posters" type="number" min="1" max="3"></label>
+              <label>Posters per day <input name="daily_posters" type="number" min="1" max="10"></label>
               <label>Ads per site per week <input name="per_site_weekly_limit" type="number" min="1" max="5"></label>
               <label>Hour (0–22) <input name="slot_hour" type="number" min="0" max="22"></label>
             </div>
@@ -285,6 +302,18 @@
             <button type="submit">Connect Gmail</button>
           </form>
           <div class="table-wrap"><table class="compact"><thead><tr><th>Mailbox</th><th>Status</th><th>Checked</th><th></th></tr></thead><tbody id="mailboxes"></tbody></table></div>
+        </section>
+
+        <section class="card">
+          <h2>Claude connector</h2>
+          <p class="muted">Use this engine from Claude: in Claude, open <strong>Settings → Connectors → Add custom connector</strong> and paste this URL as the Server URL. It has the same tools as the TenderHub Backlinks plugin; approving content, live posting and switching sites to automated posting stay here with staff.</p>
+          <p id="connector-state"></p>
+          <p><code id="connector-url">—</code></p>
+          <div class="toolbar">
+            <button type="button" id="connector-copy">Copy URL</button>
+            <button type="button" id="connector-show" class="ghost">Show full URL</button>
+          </div>
+          <p class="muted">The URL works like a password: anyone who has it can use these tools. Copying or showing it is recorded in the activity log. To replace it, ask an operator to rotate the connector secret.</p>
         </section>
       </div>
     </div>

@@ -217,6 +217,15 @@ export class BacklinkBrowser {
           }
         }
       }
+      // A members-only page settles it: a site that quietly drops the session (or never opened one)
+      // sends us back to sign in there, however the page after submit looked.
+      if (outcome === "success" && cfg.check_url) {
+        await page.goto(cfg.check_url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT }).catch(() => undefined);
+        await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+        const bounced = new URL(page.url()).pathname === new URL(loginUrl).pathname
+          || await page.locator(cfg.password_selector || DEFAULT_PASSWORD).first().isVisible().catch(() => false);
+        if (bounced) { outcome = "failed"; detail = `Login looked successful, but ${cfg.check_url} sent us back to sign in: the site did not accept the session.`; }
+      }
       screenshot = await shot(page, siteId, `login-${outcome}`);
       if (outcome === "success") await storeState(siteId, context, "automation");
       await context.close();

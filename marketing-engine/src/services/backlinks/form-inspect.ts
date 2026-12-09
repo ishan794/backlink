@@ -37,11 +37,17 @@ export async function inspectForm(siteId: number, url: string | undefined, actor
       };
       const list = Array.from(document.querySelectorAll("form")).slice(0, 6);
       return list.map((f, fi) => {
-        const formSel = f.id ? `#${esc(f.id)}` : `form:nth-of-type(${fi + 1})`;
+        // :nth-of-type counts siblings, not the page: use it only when it really picks this form,
+        // else Playwright's page-wide index.
+        let n = 1; for (let p = f.previousElementSibling; p; p = p.previousElementSibling) if (p.tagName === "FORM") n++;
+        const nthSel = `form:nth-of-type(${n})`;
+        const formSel = f.id ? `#${esc(f.id)}`
+          : document.querySelectorAll(nthSel).length === 1 && document.querySelector(nthSel) === f ? nthSel : `form >> nth=${fi}`;
+        const inForm = (s: string) => formSel.includes(">>") ? `${formSel} >> ${s}` : `${formSel} ${s}`;
         const fields = Array.from(f.querySelectorAll("input, textarea, select")).slice(0, 80).map((e) => {
           const el = e as HTMLInputElement;
           if (["hidden", "submit", "button", "image", "reset"].includes(el.type) && !(el.type === "hidden" && el.required)) return null;
-          const selector = el.id ? `#${esc(el.id)}` : el.name ? `${formSel} [name="${esc(el.name)}"]` : null;
+          const selector = el.id ? `#${esc(el.id)}` : el.name ? inForm(`[name="${esc(el.name)}"]`) : null;
           return {
             selector, tag: el.tagName.toLowerCase(), type: el.type, name: el.name || null, label: labelOf(el), placeholder: el.placeholder || null,
             required: el.required, visible: visible(el), maxlength: el.maxLength > 0 ? el.maxLength : null, accept: el.accept || null,
@@ -49,7 +55,16 @@ export async function inspectForm(siteId: number, url: string | undefined, actor
           };
         }).filter(Boolean);
         const submit = Array.from(f.querySelectorAll("button, input[type=submit]")).filter((b) => (b as HTMLButtonElement).type === "submit")
-          .map((b) => ({ text: (b.textContent || (b as HTMLInputElement).value || "").trim().slice(0, 60), selector: b.id ? `#${esc(b.id)}` : `${formSel} button[type=submit]` }));
+          .map((b) => {
+            const text = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim().slice(0, 60);
+            // A <button> without a type attribute still submits, but [type=submit] does not match it:
+            // build the selector from what is really in the markup.
+            const selector = b.id ? `#${esc(b.id)}`
+              : b.tagName === "INPUT" ? inForm("input[type=submit]")
+              : b.getAttribute("type") ? inForm("button[type=submit]")
+              : text ? inForm(`button:has-text(${JSON.stringify(text)})`) : inForm("button");
+            return { text, selector };
+          });
         return { selector: formSel, action: f.action, method: f.method, fields, submit };
       });
     });
@@ -65,7 +80,7 @@ export async function inspectForm(siteId: number, url: string | undefined, actor
 
 const TERMS_PATHS = ["/terms", "/terms-of-service", "/terms-of-use", "/tos", "/terms-and-conditions", "/legal", "/about/tos", "/guidelines", "/submission-guidelines"];
 const FLAGS: Array<[string, RegExp]> = [
-  ["forbids_automation", /(automated|automatic) (means|systems?|scripts?|tools?|software|submissions?)|\b(bots?|robots?|spiders?|scrapers?|crawlers?)\b[^.]{0,80}\b(not|prohibit|forbid|disallow|without (our )?(prior )?(written )?(consent|permission))|(prohibit|forbid|not)[^.]{0,80}\b(bots?|scrap\w*|crawl\w*|automat\w*)/i],
+  ["forbids_automation", /(?:\b(?:not allowed|prohibited|forbidden|disallowed|do not|may not|must not|no)\b[^.]{0,100}\b(?:bots?|robots?|scrap\w*|crawl\w*|automat\w*)\b|\b(?:bots?|robots?|scrap\w*|crawl\w*|automat\w*)\b[^.]{0,100}\b(?:not allowed|prohibited|forbidden|disallowed|without (?:our )?(?:prior )?(?:written )?(?:consent|permission))\b)/i],
   ["captcha", /captcha|turnstile|hcaptcha|recaptcha/i],
   ["paid", /\$\s?\d|usd\s?\d|\bpaid (listing|plan|submission)|one-time (fee|payment)|stripe|checkout/i],
   ["badge_or_reciprocal", /\bbadge\b|reciprocal|link back|backlink to us|add (our|a) link/i],

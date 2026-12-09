@@ -94,6 +94,8 @@ Enable `BACKLINK_DISCOVERY_ENABLED=true` for a daily search of [Where to Submit 
 
 Check each candidate's current submission rules and application page. Enable publishing only on sites that allow it, and approve the listing before it is sent. For mapped browser forms, run a dry run to verify the mapping. Discovery and the engine scheduler run on the VPS. The separate Claude SEO report requires its own Claude authentication.
 
+The finder verdict is enforced by the server, including when an MCP or Claude client calls the API. A candidate that is blocked or needs review cannot be newly enabled for automation, and a later blocked verdict pauses publication even if staff enabled it earlier. The dashboard shows that state as **Automation paused**. A failed recheck leaves the last successful verdict intact. Mention of a paid upgrade alone asks for review; an explicit paid-only requirement blocks the free workflow. Actual security challenges and explicit bans on bots remain blocked. Recheck and resolve the site's current rules before enabling it again.
+
 ## Auto sign-in and automatic registration
 
 **Auto sign-in** (a row button, **Auto sign-in next 3**, `POST /backlinks/sites/:id/ensure-account`, or the MCP tool `backlinks_auto_sign_in`) tries these steps in order:
@@ -243,6 +245,8 @@ The final login check limits lookup of a disappeared submit button to 300 ms aft
 Today's automation is a separate dashboard page. `GET /api/v1/backlinks/bulk/targets` lists every registered site without a currently verified live TenderHub link, including older sites and submissions awaiting review. The picker searches and filters this full list. It defaults to sites with a configured publisher and no prior accepted submission. Select up to 500 websites for either a read-only rules check or creation/approval/live submission of TenderHub posters and posts. Next saves a persistent run and immediately shows pending items and per-site progress. The authenticated start endpoint accepts selected registered site IDs only while they have no verified live link.
 
 `POST /api/v1/backlinks/bulk/start` accepts `site_ids`, `count`, `action` (`publish` or `check_only`) and explicit `approve_content` for publishing. `GET /api/v1/backlinks/bulk/status` returns the latest run, counts, site rows, content, publication and live-link state. Publishing a requested run approves its generated content without changing the daily schedule's auto-approve setting.
+
+A check-only run can be continued as a live run with `POST /api/v1/backlinks/bulk/:id/promote` and `{ "approve_content": true }` only when at least one checked site is currently ready for a new submission. Only those ready items are reset to pending. `GET /bulk/status` reports `counts.promotable` so the admin page hides the action when there are none. Previously accepted submissions stay tracked and are never submitted again.
 
 Runs/items are stored in `backlink_bulk_runs` and `backlink_bulk_items`. The VPS worker wakes every five seconds, processes up to five items at a time and resumes pending or retrying work after restart. This is independent of the daily three-poster cap. Per-site policy, free-plan checks, missing credentials, mapping and final publication verification still apply. Existing accepted or ambiguous submissions are not posted again. The worker processes only publication IDs belonging to the current item, keeping historical test jobs out of a live bulk run.
 
