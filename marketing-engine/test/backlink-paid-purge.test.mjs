@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-test('paid sites are removed, remembered, and skipped on later imports', () => {
+test('paid sites are excluded (kept as history), remembered, and skipped on later imports', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backlink-paid-'));
   try {
     const script = `const assert=require('node:assert/strict');
@@ -20,7 +20,10 @@ test('paid sites are removed, remembered, and skipped on later imports', () => {
         await db.execute("UPDATE backlink_sites SET cost='Paid submissions only' WHERE id=?",[paid.id]);
         await R.create({name:'Free',url:'https://free.example',cost:'Free'},'test');
         const result=await R.purgePaidSites('test');assert.equal(result.removed,1);
-        assert.equal((await R.list()).length,1);
+        // Excluded, not deleted: the row and its history stay, switched off and marked.
+        assert.equal((await R.list()).length,2);
+        const kept=await R.get(paid.id);assert.ok(kept.excluded_at);assert.equal(kept.enabled,0);assert.match(kept.excluded_reason,/paid listing/);
+        assert.equal((await R.purgePaidSites('test')).removed,0,'an excluded site is not processed twice');
         await assert.rejects(()=>R.create({name:'Paid',url:'https://paid.example'},'test'),/excluded: paid listing/);
         const csv='Website,Submission URL,Free or Paid\\nPaid,https://another-paid.example,Paid\\nFree,https://another-free.example,Free';
         const imported=await R.importCsv(csv,'test');assert.equal(imported.created,1);

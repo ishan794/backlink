@@ -57,25 +57,45 @@ export class BacklinkRegistry {
       domain TEXT PRIMARY KEY, reason TEXT NOT NULL, excluded_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
   }
 
-  /** Remove recorded paid sites and remember their domains so imports cannot restore them. */
+  /** Exclude recorded paid sites (marked, not deleted) and remember their domains so imports cannot restore them. */
   static async purgePaidSites(actor: string) {
     await this.ensureExclusions();
     const sites = (await queryAll<{id:number;domain:string;cost:string|null}>(
-      "SELECT id,domain,cost FROM backlink_sites" )).filter(site => isPaidOnly(site.cost));
-    for (const site of sites) {
-      await execute("INSERT OR IGNORE INTO backlink_excluded_domains (domain,reason) VALUES (?,'paid listing')", [site.domain]);
-      await this.remove(site.id, actor);
-    }
+      "SELECT id,domain,cost FROM backlink_sites WHERE excluded_at IS NULL" )).filter(site => isPaidOnly(site.cost));
+    for (const site of sites) await this.exclude(site.id, "paid listing", actor);
     return { removed: sites.length, domains: sites.map(site => site.domain) };
   }
 
+  /**
+   * Take a website out of use for good. The site row, its content, publications
+   * and links stay as history; it is disabled, marked excluded and its domain is
+   * remembered so discovery and imports never add it again.
+   */
   static async exclude(id: number, reason: string, actor: string) {
     const site = await this.get(id);
     await this.ensureExclusions();
-    await execute("INSERT OR REPLACE INTO backlink_excluded_domains (domain,reason) VALUES (?,?)", [site.domain, reason.slice(0, 300)]);
+    const why = String(reason || "excluded").slice(0, 300);
+    await execute("INSERT OR REPLACE INTO backlink_excluded_domains (domain,reason) VALUES (?,?)", [site.domain, why]);
+    await execute("UPDATE backlink_sites SET enabled = 0, excluded_at = COALESCE(excluded_at, CURRENT_TIMESTAMP), excluded_reason = ?, automation_policy = 'manual' WHERE id = ?", [why, id]);
     const hasBulk = await queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='backlink_bulk_items'");
-    if (hasBulk) await execute("UPDATE backlink_bulk_items SET status='removed',reason=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=?", [`Removed: ${reason}`.slice(0, 700), id]);
-    await this.remove(id, actor);
+    if (hasBulk) await execute("UPDATE backlink_bulk_items SET status='removed',reason=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=?", [`Removed: ${why}`.slice(0, 700), id]);
+    await logActivity("backlink_site", id, "SITE_EXCLUDED", actor, { domain: site.domain, reason: why });
+  }
+
+  /**
+   * Bring an excluded website back: it is enabled again (automation stays
+   * manual until it is configured), its domain is no longer blocked for
+   * discovery and its policy review starts over. History is untouched.
+   */
+  static async reactivate(id: number, actor: string) {
+    const site = await this.get(id);
+    await this.ensureExclusions();
+    await execute("DELETE FROM backlink_excluded_domains WHERE domain = ?", [site.domain]);
+    await execute("UPDATE backlink_sites SET enabled = 1, excluded_at = NULL, excluded_reason = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
+    const reviews = await queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='backlink_autonomy_reviews'");
+    if (reviews) await execute("DELETE FROM backlink_autonomy_reviews WHERE site_id = ?", [id]);
+    await logActivity("backlink_site", id, "SITE_REACTIVATED", actor, { domain: site.domain, was: site.excluded_reason || null });
+    return this.get(id);
   }
 
   static async purgeBlockedSites(actor: string) {

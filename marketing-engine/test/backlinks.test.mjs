@@ -137,9 +137,11 @@ test('registry: additional catalog adds missing domains without overwriting a co
       login_url: 'https://bizdata.lk/login', notes: 'Operator verified rules'
     }, 't');
     const report = await reg.BacklinkRegistry.importCsv(csv, 't', true);
-    assert.equal(report.created, 11);
+    // Paid-only rows (free plans only) are skipped, as is the row without a URL.
+    assert.equal(report.created, 7);
     assert.equal(report.updated, 0);
-    assert.equal(report.skipped.length, 1);
+    assert.equal(report.skipped.filter((x) => x.reason === 'paid listing excluded').length, 4);
+    assert.equal(report.skipped.length, 5);
     const after = await reg.BacklinkRegistry.get(original.id);
     assert.equal(after.login_url, 'https://bizdata.lk/login');
     assert.equal(after.notes, 'Operator verified rules');
@@ -592,7 +594,7 @@ test('ad poster: design pool has unique designs, every headline and colour, all 
   `));
 });
 
-test('daily posters: 3 posters a day, one website each, never repeated, approval gate, restart-safe', () => {
+test('daily posters: up to 3 ads a day, one website each, saved posters reused, no poster without a website, approval locked on, restart-safe', () => {
   ok(run(`
     const sch=require('./dist/services/backlinks/schedule.js');
     const S=sch.BacklinkSchedule;
@@ -605,20 +607,24 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     for (const n of ['one','two','three','four']) {
       const site=await reg.BacklinkRegistry.create({name:'Dir '+n,url:'https://'+n+'.lk/',publish_config:cfg},'t');
       await cred.BacklinkCredentials.setForSite(site.id,{secret:{username:'a@b.lk',password:'p'}},'t');
-      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[site.id]);
       ids.push(site.id);
     }
     await reg.BacklinkRegistry.create({name:'Manual only',url:'https://manual.lk/'},'t');
-    await assert.rejects(S.update({daily_posters:11},'t'),/1 to 10/);
-    await S.update({daily_posters:10},'t');
-    assert.equal((await S.settings()).daily_posters,10);
-    await S.update({enabled:true,daily_posters:3,per_site_weekly_limit:1,auto_approve:false},'staff#admin');
+    await assert.rejects(S.update({daily_posters:4},'t'),/1 to 3/);
+    await assert.rejects(S.update({auto_approve:true},'staff#admin'),/locked off/);
+    await db.execute('UPDATE backlink_schedule SET auto_approve=1 WHERE id=1');
+    assert.equal((await S.settings()).auto_approve,false,'a stored auto-approve flag is ignored while locked');
+    await S.update({enabled:true,daily_posters:3,per_site_weekly_limit:1},'staff#admin');
     assert.equal((await S.status(fri11)).eligible_sites.length,4,'manual site is never eligible');
     assert.equal((await S.tick('t',false,fri9)).note,"Today's posters are not due yet.");
     assert.equal((await S.tick('t',false,sat)).note,'Today is not a posting day.');
 
     const r1=await S.tick('t',false,fri11);
-    assert.equal(r1.made,3,r1.note);
+    assert.equal(r1.made,3,r1.note); assert.equal(r1.rendered,3); assert.equal(r1.reused,0);
+    const report=(await S.reports())[0];
+    assert.equal(report.day_key,'2026-12-04'); assert.match(report.status,/^done/); assert.equal(report.report.auto_approve,false);
+    assert.equal(report.report.posters_after.total,3,'every new poster is saved in the library');
     let st=await S.status(fri11);
     assert.equal(st.today_posters.length,3);
     assert.equal(new Set(st.today_posters.map(p=>p.site_id)).size,3,'3 different websites');
@@ -645,31 +651,36 @@ test('daily posters: 3 posters a day, one website each, never repeated, approval
     assert.equal((await content.BacklinkContent.list({})).length,3,'no second content after a restart');
     assert.equal((await S.status(fri11)).today_posters.filter(p=>p.status==='assigned').length,3);
 
-    // Next posting day: per-site weekly cap leaves only the fourth site; the other 2 posters are made with no website.
+    // Next posting day: per-site weekly cap leaves only the fourth site. It gets a saved poster;
+    // the other 2 slots have no website, so no poster is made for them.
     const r2=await S.tick('t',false,mon);
-    assert.equal(r2.made,3,r2.note);
+    assert.equal(r2.assigned,1,r2.note); assert.equal(r2.reused,1); assert.equal(r2.rendered,0);
     st=await S.status(mon);
     assert.deepEqual(st.today_posters.map(p=>p.status),['assigned','no_site','no_site']);
     assert.equal(st.today_posters[0].site_id,ids[3],'the never-used website is picked first');
-    assert.equal(st.today_counts.posters_generated,3); assert.equal(st.today_counts.websites_selected,1); assert.equal(st.today_counts.no_website,2);
-    assert.equal(new Set((await db.queryAll('SELECT design_key FROM backlink_daily_posters')).map(r=>r.design_key)).size,6,'6 posters, 6 designs');
+    assert.equal(st.today_counts.posters_generated,1); assert.equal(st.today_counts.websites_selected,1); assert.equal(st.today_counts.no_website,2);
+    assert.ok(st.today_posters.slice(1).every(p=>!p.has_poster),'no poster without a website');
+    assert.equal((await db.queryOne('SELECT COUNT(*) AS n FROM backlink_posters')).n,3,'no new poster was generated');
+    assert.equal((await db.queryOne('SELECT COUNT(*) AS n FROM backlink_poster_uses WHERE site_id=?',[ids[3]])).n,1);
+    await assert.rejects(db.execute('INSERT INTO backlink_poster_uses (poster_id, site_id) SELECT poster_id, site_id FROM backlink_poster_uses LIMIT 1'),/UNIQUE/,'a poster never goes twice to one website');
     assert.equal(st.history.length,2);
 
     // Staff enables a public form later on the same posting day.
     const pending = await db.queryOne("SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE day_key='2026-12-07' AND slot=2");
     const publicForm=await reg.BacklinkRegistry.create({name:'Public form',url:'https://public.example.lk/',publish_config:cfg},'t');
     const needsProfile=await reg.BacklinkRegistry.create({name:'Requires a profile',url:'https://profile.example.lk/',publish_config:{...cfg,fields:{'#phone':'profile.phone'}}},'t');
-    for (const site of [publicForm,needsProfile]) await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+    for (const site of [publicForm,needsProfile]) { await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[site.id]); }
     st=await S.status(mon);
     assert.deepEqual(st.eligible_sites.map(s=>s.id),[publicForm.id]);
     assert.equal(st.today_done,false);
-    assert.equal((await S.tick('t',false,mon)).made,0,'no extra poster was made');
+    assert.equal((await S.tick('t',false,mon)).made,0,'no extra slot was made');
     assert.equal((await S.tick('t',false,mon)).made,0,'a subsequent pass leaves the batch alone');
     st=await S.status(mon);
     assert.deepEqual(st.today_posters.map(r=>r.status),['assigned','assigned','no_site']);
     assert.equal(st.today_posters[1].site_id,publicForm.id);
     assert.equal(st.today_posters[1].run_status,'pending_approval');
-    assert.deepEqual(await db.queryOne('SELECT id, design_key, image_hash, poster_path FROM backlink_daily_posters WHERE id=?',[pending.id]),pending);
+    assert.equal((await db.queryOne('SELECT COUNT(*) AS n FROM backlink_posters')).n,3,'the new website got a saved poster, none was generated');
+    assert.ok((await db.queryOne('SELECT poster_id FROM backlink_daily_posters WHERE id=?',[pending.id])).poster_id);
 
     // One listing per website: a live submission removes the site for good.
     const c1=(await content.BacklinkContent.list({siteId:ids[0]}))[0];
@@ -767,6 +778,7 @@ test('scheduled posters prepare accounts and skip sites that cannot sign in', ()
         login_url: url + 'login', publish_config: {url: url + 'new', fields: {'#url': 'url'}, file_selector: '#poster', submit_selector: '#go'}}, 't');
       await cred.BacklinkCredentials.setForSite(site.id, {secret: {username: 'team@example.lk', password: 'fixture'}}, 't');
       await reg.BacklinkRegistry.setAutomationPolicy(site.id, 'browser_permitted', undefined, true, 't');
+      await db.execute('UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?',[site.id]);
     }
     await BacklinkSchedule.update({enabled: true, daily_posters: 1, auto_approve: false}, 't');
     const fri = new Date('2026-12-04T05:30:00Z');
@@ -779,7 +791,7 @@ test('scheduled posters prepare accounts and skip sites that cannot sign in', ()
   `));
 });
 
-test('end to end: 3 posters go to 3 websites, one each, only after approval; the next day picks the remaining website', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+test('end to end: 3 ads go to 3 websites, one each, only after approval; the next day reuses a saved poster for the remaining website', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
   const fx = await directoryServer();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenderhub-e2e-posters-'));
   try {
@@ -791,7 +803,7 @@ test('end to end: 3 posters go to 3 websites, one each, only after approval; the
       for (const n of [1,2,3,4]) {
         const cfg={url:'${fx.base}/dir'+n+'/add',no_login:true,fields:{'#t':'title','#d':'description','#u':'url'},file_selector:'#f',submit_selector:'#go',success_selector:'#ok'};
         const site=await reg.BacklinkRegistry.create({name:'Directory '+n,url:'https://directory'+n+'.example.lk/',publish_config:cfg},'t');
-        await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+        await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[site.id]);
         ids.push(site.id);
       }
       await S.update({enabled:true,daily_posters:3,auto_approve:false},'staff#admin');
@@ -824,7 +836,8 @@ test('end to end: 3 posters go to 3 websites, one each, only after approval; the
     assert.equal(fx.received.length, 4, JSON.stringify(fx.received));
     assert.deepEqual(fx.received.map((x) => x.dir).sort(), [1, 2, 3, 4], 'one submission per website');
     assert.ok(fx.received.every((x) => x.jpeg), 'every submission carried a JPEG poster');
-    assert.equal(new Set(fx.received.map((x) => x.jpeg)).size, 4, 'every website got a different poster');
+    // Day 1 renders 3 new posters; day 2 reuses a saved poster for the fourth website instead of rendering another.
+    assert.equal(new Set(fx.received.map((x) => x.jpeg)).size, 3, 'a saved poster is reused for a new website');
     assert.ok(fx.received.every((x) => x.url.startsWith('https://tenderhub.lk')), 'every listing links to tenderhub.lk');
     assert.ok(fx.received.every((x) => x.title.length > 10));
   } finally { fx.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
@@ -870,7 +883,7 @@ test('a form the site refuses (validation error) is recorded as failed, not as s
       const content=require('./dist/services/backlinks/content.js');
       const worker=require('./dist/services/backlinks/worker.js');
       const site=await reg.BacklinkRegistry.create({name:'Strict',url:'https://strict.example.lk/',publish_config:{url:'${base}/add',no_login:true,fields:{'#t':'title','#u':'url'},submit_selector:'#go'}},'t');
-      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');
+      await reg.BacklinkRegistry.setAutomationPolicy(site.id,'browser_permitted',undefined,true,'t');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[site.id]);
       const c=await content.BacklinkContent.generate(site.id,{kind:'company_profile'},'t');
       await content.BacklinkContent.approve(c.id,'staff#reviewer');
       const pub=await worker.BacklinkWorker.queue(c.id,'live','staff#reviewer');

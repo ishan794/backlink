@@ -1,0 +1,8 @@
+# Remote MCP connector sidecar: the deployed engine image plus the HTTP transport.
+# Build on the node next to the engine image it extends:
+#   docker build -f deploy/docker/Dockerfile.mcp-remote --build-arg ENGINE_TAG=1.0.38 \
+#     -t tenderhub-backlinks-mcp:1.0.38-1 marketing-engine/mcp
+ARG ENGINE_TAG
+FROM tenderhub-backlinks:${ENGINE_TAG}
+COPY --chown=10001:10001 backlinks-mcp-http.mjs /app/mcp/backlinks-mcp-http.mjs
+USER 10001:10001

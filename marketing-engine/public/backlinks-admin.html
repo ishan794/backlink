@@ -34,6 +34,7 @@
     <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg><span>Overview</span></a>
     <a href="#websites" data-nav="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.5 3.5 5.3 3.5 8.5s-1.1 6-3.5 8.5c-2.4-2.5-3.5-5.3-3.5-8.5s1.1-6 3.5-8.5Z"/></svg><span>Websites</span></a>
     <a href="#automation" data-nav="automation" title="Today's automation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h4M8 16h3m3-2 2 2 4-5"/></svg><span>Run</span></a>
+    <a href="#human" data-nav="human" title="Human steps"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M8 20h8M12 16.5V20M9 10.5l2 2 4-4"/></svg><span>Human</span></a>
       <a href="#finder" data-nav="finder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg><span>Finder</span></a>
     <a href="#daily" data-nav="daily"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg><span>Daily</span></a>
     <a href="#posts" data-nav="posts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="m20 15-4.5-4.5L6 20"/></svg><span>Posts</span></a>
@@ -48,8 +49,11 @@
     </div>
     <p class="subnav-group">Backlinks</p>
     <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>Overview</a>
+    <a href="#autonomy" data-nav="autonomy"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>Autonomous operation<span id="nav-count-auto" class="badge"></span></a>
+    <a href="#control" data-nav="control"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Automation control<span id="nav-count-approve" class="badge warn"></span></a>
     <a href="#websites" data-nav="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.5 3.5 5.3 3.5 8.5s-1.1 6-3.5 8.5c-2.4-2.5-3.5-5.3-3.5-8.5s1.1-6 3.5-8.5Z"/></svg>Websites<span id="nav-count-sites" class="badge"></span></a>
     <a href="#automation" data-nav="automation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h4M8 16h3m3-2 2 2 4-5"/></svg>Today's automation<span id="nav-count-bulk" class="badge"></span></a>
+    <a href="#human" data-nav="human"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M8 20h8M12 16.5V20M9 10.5l2 2 4-4"/></svg>Human steps<span id="nav-count-human" class="badge warn"></span></a>
     <a href="#finder" data-nav="finder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>Free-site finder<span id="nav-count-finder" class="badge"></span></a>
     <a href="#daily" data-nav="daily"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>Daily posters</a>
     <a href="#posts" data-nav="posts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="m20 15-4.5-4.5L6 20"/></svg>Posts &amp; published</a>
@@ -111,6 +115,158 @@
     </div>
 
     <!-- ===== Websites ===== -->
+    <!-- ===== Automation control (1.0.64) ===== -->
+    <div class="page" data-section="autonomy" hidden>
+      <div class="page-head">
+        <div><h1>Autonomous operation</h1><p class="page-sub">The engine runs on its own on the VPS, 24/7: it finds and checks free websites, sets up supported public forms, approves ads that pass the written policy and submits them through the daily schedule. CAPTCHA, SMS, sign-up, paid and unclear sites are skipped with the reason recorded.</p></div>
+        <div class="page-actions"><button id="au-refresh" type="button" class="ghost">Refresh</button><button id="au-run" type="button" class="ghost">Run a cycle now</button></div>
+      </div>
+      <div class="stats" id="au-stats"></div>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Emergency stop</h2><span id="au-stop-state" class="muted"></span></div>
+          <p class="muted">Stops every automated submission at once: the 24/7 loop, scheduled ads, the publishing worker and bulk runs. Test fills and link checks are not affected. Nothing is deleted.</p>
+          <div class="toolbar"><button id="au-stop" type="button" class="danger">Emergency stop</button><button id="au-resume" type="button" class="ghost" hidden>Resume</button></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Owner authorization</h2><span id="au-auth-state" class="muted"></span></div>
+          <p class="muted" id="au-auth-text">Autonomous publishing is off until the owner authorizes it. Type the phrase exactly; your authorization, the time and the policy version are recorded.</p>
+          <form id="au-auth-form" class="schedule">
+            <label>Confirmation phrase <input name="confirm" autocomplete="off" placeholder=""></label>
+            <div class="toolbar"><button type="submit">Authorize autonomous publishing</button><button id="au-disable" type="button" class="ghost">Switch off</button></div>
+          </form>
+        </section>
+      </div>
+      <div class="grid2">
+        <section class="card">
+          <h2>Policy (what the engine may do on its own)</h2>
+          <ul class="rules">
+            <li>Free listings only; paid-only sites are excluded, paid upgrades are never used.</li>
+            <li>One listing per website, ever; posts made by hand count. A pending submission is never sent again.</li>
+            <li>Never bypasses CAPTCHA, Cloudflare, SMS, 2FA or identity checks; never creates accounts.</li>
+            <li>Only public forms whose terms do not forbid automated submissions and ask for no badge or link back.</li>
+            <li>Business details are the real TenderHub name, link and generated ad text; contact fields use the owner's saved identity only.</li>
+            <li>Each new form is test-filled (not submitted) and switched on only when every field filled.</li>
+            <li>Up to the daily schedule's limit of ads a day; zero when no website is eligible.</li>
+          </ul>
+        </section>
+        <section class="card">
+          <h2>Settings</h2>
+          <form id="au-settings" class="schedule">
+            <div class="row3">
+              <label>Cycle every (minutes) <input name="cycle_minutes" type="number" min="10" max="180"></label>
+              <label>Sites set up per cycle <input name="configure_per_cycle" type="number" min="0" max="5"></label>
+              <label>New sites checked per cycle <input name="check_per_cycle" type="number" min="0" max="10"></label>
+            </div>
+            <div class="row3">
+              <label>Look again after (days) <input name="review_retry_days" type="number" min="1" max="60"></label>
+              <label><input name="accept_terms_checkbox" type="checkbox"> Tick the site's own terms box</label>
+              <label><input name="try_submit_pages" type="checkbox"> Look for submit pages</label>
+            </div>
+            <div class="toolbar"><button type="submit">Save settings</button></div>
+          </form>
+        </section>
+      </div>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Eligible websites</h2><span id="au-eligible-count" class="muted"></span></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th></tr></thead><tbody id="au-eligible"></tbody></table></div>
+        </section>
+        <section class="card">
+          <h2>Recent failures</h2>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Status</th><th>Reason</th></tr></thead><tbody id="au-failures"></tbody></table></div>
+        </section>
+      </div>
+      <section class="card">
+        <div class="card-head"><h2>Website decisions</h2><span id="au-decisions" class="muted"></span></div>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Decision</th><th>Reason</th><th>When</th></tr></thead><tbody id="au-reviews"></tbody></table></div>
+      </section>
+      <section class="card">
+        <h2>Cycles</h2>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>#</th><th>Started</th><th>Status</th><th>Steps</th><th>Problems</th></tr></thead><tbody id="au-runs"></tbody></table></div>
+      </section>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Poster ads</h2><button id="au-dl-ads" type="button" class="ghost">Download Excel</button></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>State</th><th>Listing</th></tr></thead><tbody id="au-ads"></tbody></table></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Live links</h2><button id="au-dl-links" type="button" class="ghost">Download Excel</button></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Type</th><th>Listing</th></tr></thead><tbody id="au-links"></tbody></table></div>
+        </section>
+      </div>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Database backups</h2><button id="au-backup" type="button" class="ghost">Back up now</button></div>
+          <p class="muted">A copy is made every day automatically (14 kept here; the VPS keeps its own daily copies too).</p>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>File</th><th>Kind</th><th>Size</th><th>Made</th></tr></thead><tbody id="au-backups"></tbody></table></div>
+        </section>
+        <section class="card">
+          <h2>Activity</h2>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>When</th><th>Action</th><th>By</th></tr></thead><tbody id="au-activity"></tbody></table></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="page" data-section="control" hidden>
+      <div class="page-head">
+        <div><h1>Automation control</h1><p class="page-sub">The daily job at 01:00 Sri Lanka time: posters, websites, discovery, submissions, link checks and its report. <strong>Schedule auto-approval stays locked off;</strong> when Autonomous operation is on, ads that pass the owner-authorized policy are approved by it.</p></div>
+        <div class="page-actions"><button id="ctl-refresh" type="button" class="ghost">Refresh</button></div>
+      </div>
+      <div class="stats" id="ctl-stats"></div>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>Ads waiting for your approval</h2><span id="ctl-approve-count" class="muted"></span></div>
+          <p class="muted">While Autonomous operation is off, every scheduled ad waits for a person: check the ads and posters under “Posts &amp; published”, then approve them here. While it is on, ads that pass the owner-authorized policy are approved by it and only refused ones wait here.</p>
+          <div class="toolbar"><button id="ctl-approve" type="button">Approve all waiting ads</button><a class="ghost button" href="#posts">Review ads first</a></div>
+        </section>
+        <section class="card">
+          <h2>Duplicate protection</h2>
+          <ul id="ctl-dupes" class="rules"></ul>
+        </section>
+      </div>
+      <section class="card">
+        <h2>Daily job reports</h2>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Day</th><th>Status</th><th>Eligible websites</th><th>Discovery</th><th>Ads prepared</th><th>Posters reused / new</th><th>Waiting approval</th><th>Problems</th></tr></thead><tbody id="ctl-reports"></tbody></table></div>
+      </section>
+      <div class="grid2">
+        <section class="card">
+          <div class="card-head"><h2>New websites for staff</h2><span class="muted">Checked clean; map the form, test-fill, then enable</span></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Check result</th></tr></thead><tbody id="ctl-staff"></tbody></table></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Needs a person</h2><span class="muted">Sign-in, CAPTCHA, Cloudflare or terms against bots</span></div>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Why</th></tr></thead><tbody id="ctl-manual"></tbody></table></div>
+        </section>
+      </div>
+      <div class="grid2">
+        <section class="card">
+          <h2>Link checks a person must do</h2>
+          <p class="muted">The checker was blocked or the page needs JavaScript. These are never marked failed without evidence.</p>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Listing</th><th>Reason</th><th>Last check</th></tr></thead><tbody id="ctl-verify"></tbody></table></div>
+        </section>
+        <section class="card">
+          <h2>Add websites to discovery</h2>
+          <p class="muted">Paste website URLs (one per line), or the URL of a list you are allowed to use. The engine checks each one is online, not already known and not excluded, then reads its form and terms. Nothing is enabled or submitted.</p>
+          <form id="ctl-sources-form" class="schedule">
+            <label>Websites or list URL<textarea name="urls" rows="4" placeholder="https://example.lk/post-ad"></textarea></label>
+            <div class="row3">
+              <label>Type <select name="kind"><option value="site">Website URLs</option><option value="list">URL of a list</option></select></label>
+              <label>Region <select name="region"><option value="LK">Sri Lanka</option><option value="">International</option></select></label>
+              <label>Label <input name="label" maxlength="160" placeholder="optional"></label>
+            </div>
+            <div class="toolbar"><button type="submit">Add to discovery</button></div>
+          </form>
+          <div class="table-wrap"><table class="compact"><thead><tr><th>Source</th><th>Status</th><th>Result</th></tr></thead><tbody id="ctl-sources"></tbody></table></div>
+        </section>
+      </div>
+      <section class="card">
+        <div class="card-head"><h2>Poster library</h2><span id="ctl-poster-stats" class="muted"></span></div>
+        <p class="muted">Every poster is saved once and reused. A poster never goes to the same website twice; a new one is made only when a website is waiting and no saved poster fits.</p>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>#</th><th>Poster</th><th>Headline</th><th>Format</th><th>Used</th><th>Used on</th></tr></thead><tbody id="ctl-posters"></tbody></table></div>
+      </section>
+    </div>
+
     <div class="page" data-section="websites" hidden>
       <div class="page-head"><div><h1>Websites</h1><p class="page-sub">Every backlink website, its security, sign-in and publishing permission.</p></div></div>
       <section class="card">
@@ -199,15 +355,15 @@
       </div>
     </div>
     <div class="page" data-section="daily" hidden>
-      <div class="page-head"><div><h1>Daily posters</h1><p class="page-sub">Up to 10 posters, 10 websites · runs on the server 24/7 (Sri Lanka time)</p></div></div>
+      <div class="page-head"><div><h1>Daily posters</h1><p class="page-sub">Up to 3 ads a day, one website each · runs on the server 24/7 (Sri Lanka time)</p></div></div>
       <div class="grid2">
         <section class="card">
           <h2>Schedule</h2>
-          <p class="muted">Each posting day it makes up to 10 unique TenderHub posters and gives each to a different eligible website: one poster, one website. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If fewer websites are eligible, the extra posters are made but nothing else is submitted.</p>
+          <p class="muted">Each posting day it prepares up to 3 ads, each for a different eligible website, using a saved poster first and making a new unique poster only when none fits. Eligible = automation permitted (official API or a form checked against the site's terms), credential set, no listing there yet. Manual, CAPTCHA and prohibited sites are never picked. If no website is eligible, no poster is made and nothing is submitted.</p>
           <form id="schedule-form" class="schedule">
             <label class="inline"><input name="enabled" type="checkbox"> Schedule on</label>
             <div class="row3">
-              <label>Posters per day <input name="daily_posters" type="number" min="1" max="10"></label>
+              <label>Posters per day <input name="daily_posters" type="number" min="1" max="3"></label>
               <label>Ads per site per week <input name="per_site_weekly_limit" type="number" min="1" max="5"></label>
               <label>Hour (0–22) <input name="slot_hour" type="number" min="0" max="22"></label>
             </div>
@@ -217,7 +373,7 @@
               <label class="inline"><input type="checkbox" name="day" value="fri"> Fri</label><label class="inline"><input type="checkbox" name="day" value="sat"> Sat</label>
               <label class="inline"><input type="checkbox" name="day" value="sun"> Sun</label>
             </div>
-            <label class="inline"><input name="auto_approve" type="checkbox"> Auto-approve scheduled ads (recorded with my name; otherwise each ad waits in “Backlink posts”)</label>
+            <p class="muted"><strong>Auto-approval is locked off.</strong> Every ad waits for a person in “Automation control”.</p>
             <div class="toolbar"><button type="submit">Save schedule</button><button id="schedule-run" type="button" class="ghost">Make today's posters now</button></div>
           </form>
           <p id="schedule-state" class="muted"></p>
@@ -316,6 +472,33 @@
           <p class="muted">The URL works like a password: anyone who has it can use these tools. Copying or showing it is recorded in the activity log. To replace it, ask an operator to rotate the connector secret.</p>
         </section>
       </div>
+    </div>
+
+    <!-- ===== Human steps ===== -->
+    <div class="page" data-section="human" hidden>
+      <div class="page-head"><div><h1>Human steps</h1><p class="page-sub">Sign-ins, registrations and checks only a person may do. The VPS browser opens for you; you complete the step; the engine saves the session and learns the page steps (never passwords or typed text).</p></div>
+        <div class="page-actions"><button id="human-refresh" type="button" class="ghost">Refresh</button><button id="human-queue-stop" type="button" class="ghost">Stop queue</button><button id="human-queue-start" type="button">Open selected in turn</button></div></div>
+      <p id="human-browser-state" class="muted" role="status"></p>
+      <section class="card">
+        <div class="card-head"><h2>1. Websites that need a person</h2><span id="human-need-count" class="muted"></span></div>
+        <p class="muted">Two browsers can be open at once. With a queue, the next selected website opens as soon as a browser closes. CAPTCHA, Cloudflare, OTP and Google sign-in are always done by you.</p>
+        <div class="table-wrap"><table><thead><tr><th></th><th>Website</th><th>Step needed</th><th>Status</th><th>Why</th><th>Session</th><th>Workflow</th><th>Action</th></tr></thead><tbody id="human-needs"></tbody></table></div>
+      </section>
+      <section class="card"><div class="card-head"><h2>Website status</h2><span id="human-status-counts" class="muted"></span></div>
+        <p class="muted">NEEDS_HUMAN → BROWSER_OPEN → HUMAN_VERIFIED → SESSION_SAVED → TEST_FILLED → AWAITING_APPROVAL → PUBLISHED, or BLOCKED / FAILED. Set by the engine only from checked facts: an open browser is never "verified". Only BLOCKED is set by hand.</p>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Status</th><th>Detail</th><th>Since</th><th></th></tr></thead><tbody id="human-statuses"></tbody></table></div></section>
+      <div class="grid2">
+        <section class="card"><h2>2. Open browser sessions</h2><div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Page</th><th>Steps seen</th><th>Expires</th><th></th></tr></thead><tbody id="human-open"></tbody></table></div></section>
+        <section class="card"><h2>3. Saved sign-in sessions</h2><p class="muted">Encrypted per website; one site's session is never used on another.</p><div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Status</th><th>Saved by</th><th>Expires</th><th></th></tr></thead><tbody id="human-sessions"></tbody></table></div></section>
+      </div>
+      <section class="card"><h2>4. Workflow learning</h2><p class="muted">Pages and field selectors seen while you worked. "Complete" only when the session was really saved; uncertain selectors need your review.</p>
+        <div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Status</th><th>Steps</th><th>Uncertain</th><th>Observed</th><th></th></tr></thead><tbody id="human-workflows"></tbody></table></div>
+        <pre id="human-workflow-detail" class="log" hidden></pre></section>
+      <div class="grid2">
+        <section class="card"><h2>5. Test-fill results</h2><p class="muted">Form filled with the saved session, never submitted.</p><div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Result</th><th>When</th><th></th></tr></thead><tbody id="human-tests"></tbody></table></div></section>
+        <section class="card"><h2>6. First post: waiting for approval</h2><p class="muted">The first live post on each new website waits for you after a test fill.</p><div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>Test fill</th><th>Held post</th><th></th></tr></thead><tbody id="human-approvals"></tbody></table></div></section>
+      </div>
+      <section class="card"><h2>7. Failed or expired</h2><div class="table-wrap"><table class="compact"><thead><tr><th>Website</th><th>What</th><th>Detail</th><th>When</th></tr></thead><tbody id="human-failed"></tbody></table></div></section>
     </div>
 
     <!-- ===== Activity ===== -->

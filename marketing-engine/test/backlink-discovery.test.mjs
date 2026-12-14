@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 async function exercise(databasePath) {
   const assert = require('node:assert/strict');
   process.env.DATABASE_PATH = databasePath;
+  process.env.BACKLINK_DISCOVERY_MAX = '5';
   const { BacklinkRegistry } = require('./dist/services/backlinks/registry.js');
   const { discoverFreeSites, runDiscoveryIfDue, discoveryStatus } = require('./dist/services/backlinks/discovery.js');
   const { execute } = require('./dist/db/database.js');
@@ -28,7 +29,7 @@ async function exercise(databasePath) {
     },
   });
   const entries = [
-    row('known'), row('allowed'), row('duplicate', {}, 'https://www.allowed.example.org/other'),
+    row('known'), row('aaa-parked'), row('allowed'), row('duplicate', {}, 'https://www.allowed.example.org/other'),
     row('paid', { cost: { free: 'paid-only' } }),
     row('captcha', { requirements: { captcha: 'required' } }),
     row('badge', { requirements: { captcha: 'no', badge: 'alternative' } }),
@@ -40,9 +41,14 @@ async function exercise(databasePath) {
   const axios = require('axios');
   const realGet = axios.get;
   let calls = 0;
+  const probed = [];
   axios.get = async (url, options) => {
+    // Liveness check of a candidate website before it is added.
+    if (url !== 'https://submitmystartup.com/api/v1/directories.json') {
+      probed.push(url);
+      return { status: 200, data: url.includes('aaa-parked') ? '<html>This domain is for sale</html>' : '<html><body>Submit your site</body></html>' };
+    }
     calls++;
-    assert.equal(url, 'https://submitmystartup.com/api/v1/directories.json');
     assert.equal(options.maxRedirects, 0);
     return { status: 200, data: JSON.stringify({ schema: 'submitmystartup-api/v1', directories: entries }) };
   };
@@ -51,6 +57,8 @@ async function exercise(databasePath) {
     const [first, concurrent] = await Promise.all([discoverFreeSites('tester', now), discoverFreeSites('tester', now)]);
     assert.deepEqual(first, concurrent);
     assert.equal(first.added.length, 5);
+    assert.equal(first.inactive, 1, 'a parked domain is never added');
+    assert.ok(probed.length >= 6, 'every new candidate is checked for being online');
     assert.equal(calls, 1);
     assert.equal(await runDiscoveryIfDue(now), undefined);
     const sites = await BacklinkRegistry.list();

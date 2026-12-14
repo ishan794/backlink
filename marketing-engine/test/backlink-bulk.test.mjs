@@ -15,7 +15,7 @@ test('selected bulk run publishes only permitted live content, skips duplicates,
  async function finish(){for(let i=0;i<100;i++){await B.tick();const s=await B.status();if(!s.active)return s;await new Promise(r=>setTimeout(r,10));}throw Error('Batch did not complete');}
  (async()=>{
  const sites=[];for(const [name,url] of [['Existing','https://existing.example'],['CurlShip','https://curlship.com'],['Blocked','https://blocked.example'],['Unmapped','https://unmapped.example']])sites.push(await R.create({name,url},'test'));
- await R.setAutomationPolicy(sites[1].id,'api','curlship',true,'test');
+ await R.setAutomationPolicy(sites[1].id,'api','curlship',true,'test');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[sites[1].id]);
  await B.initialize();
  await db.execute('CREATE TABLE IF NOT EXISTS backlink_discovery_candidates (id INTEGER PRIMARY KEY AUTOINCREMENT,site_id INTEGER UNIQUE,stage TEXT,verdict TEXT,verdict_reason TEXT)');
  for(const [i,s] of sites.entries())await db.execute("INSERT INTO backlink_discovery_candidates (site_id,stage,verdict,verdict_reason) VALUES (?,'checked',?,?)",[s.id,i===2?'blocked':'ready_to_map',i===2?'CAPTCHA requires a person':'Form mapping needs confirmation']);
@@ -28,7 +28,7 @@ test('selected bulk run publishes only permitted live content, skips duplicates,
  assert.equal(s.counts.total,1);assert.equal(s.counts.new_submissions,1);assert.equal(s.counts.blocked||0,0);assert.equal(published,1);assert.equal(generated,1);assert.equal(s.run.status,'completed');
  assert.equal((await db.queryOne('SELECT status FROM backlink_publications WHERE id=?',[dry.lastInsertRowid])).status,'QUEUED');
  const changed=await R.create({name:'Rules changed',url:'https://rules-changed.example'},'test');
- await R.setAutomationPolicy(changed.id,'api','devto',true,'test');
+ await R.setAutomationPolicy(changed.id,'api','devto',true,'test');await db.execute("UPDATE backlink_sites SET first_live_approved_at=CURRENT_TIMESTAMP WHERE id=?",[changed.id]);
  await db.execute("INSERT INTO backlink_discovery_candidates (site_id,stage,verdict,verdict_reason) VALUES (?,'checked','blocked','Terms now forbid bots.')",[changed.id]);
  assert.equal((await B.targets()).sites.find(x=>x.site_id===changed.id).status,'blocked');
  await assert.rejects(()=>B.start(1,true,'test',[changed.id]),/not ready to submit/);

@@ -1,0 +1,63 @@
+# Remote MCP connector (Claude custom connector) for the backlink engine.
+# A sidecar in the engine pod serves the same MCP tools over HTTPS:
+#   https://51-79-164-56.sslip.io/mcp/<secret>
+# The secret lives in Secret backlink-mcp-remote (key BACKLINK_MCP_HTTP_TOKEN),
+# created on the node, never committed. Rotate it by replacing that value and
+# restarting the deployment. Only Traefik may reach the sidecar port; the
+# engine itself (port 4000) stays internal.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backlink-mcp-remote
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: backlink-engine
+  ports:
+    - name: mcp
+      port: 4100
+      targetPort: mcp
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backlink-mcp-remote-from-traefik
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: backlink-engine
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 4100
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backlink-mcp-remote
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le
+spec:
+  rules:
+    - host: 51-79-164-56.sslip.io
+      http:
+        paths:
+          - path: /mcp/
+            pathType: Prefix
+            backend:
+              service:
+                name: backlink-mcp-remote
+                port:
+                  name: mcp
+  tls:
+    - hosts: [51-79-164-56.sslip.io]

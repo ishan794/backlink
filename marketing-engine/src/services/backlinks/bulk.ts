@@ -5,6 +5,7 @@ import { BacklinkContent } from './content.js';
 import { BacklinkWorker } from './worker.js';
 import { checkCandidates } from './discovery.js';
 import { BacklinkError, logActivity, redact } from './common.js';
+import { emergencyStopped } from './autonomy-stop.js';
 
 const ACTIVE=['pending','checking','preparing','publishing','retry_wait'];
 const EXISTING=['PUBLISHED','SUBMITTED_PENDING_REVIEW','NEEDS_REVIEW','NEEDS_HUMAN','QUEUED','RETRY','PUBLISHING'];
@@ -146,6 +147,7 @@ export class BacklinkBulk {
   }
   static async tick() {
     if(this.running||this.promoting)return;
+    if(await emergencyStopped())return; // emergency stop: bulk runs pause and resume later
     this.running=true;
     try {
       await this.initialize();

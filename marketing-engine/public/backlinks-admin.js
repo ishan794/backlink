@@ -224,7 +224,7 @@
     const s = await api("GET", "/schedule");
     scheduleData = s;
     const f = $("#schedule-form");
-    f.enabled.checked = s.enabled; f.auto_approve.checked = s.auto_approve;
+    f.enabled.checked = s.enabled;
     f.daily_posters.value = s.daily_posters; f.per_site_weekly_limit.value = s.per_site_weekly_limit; f.slot_hour.value = s.slot_hour;
     for (const box of f.querySelectorAll("input[name=day]")) box.checked = s.slot_days.includes(box.value);
     const t = s.today_counts;
@@ -242,7 +242,7 @@
   }
   $("#schedule-form").addEventListener("submit", (e) => {
     e.preventDefault(); const f = e.target;
-    const body = { enabled: f.enabled.checked, auto_approve: f.auto_approve.checked, daily_posters: Number(f.daily_posters.value), per_site_weekly_limit: Number(f.per_site_weekly_limit.value),
+    const body = { enabled: f.enabled.checked, daily_posters: Number(f.daily_posters.value), per_site_weekly_limit: Number(f.per_site_weekly_limit.value),
       slot_hour: Number(f.slot_hour.value), slot_days: [...f.querySelectorAll("input[name=day]:checked")].map((b) => b.value) };
     run("Save schedule", () => api("PUT", "/schedule", body), f.querySelector("button[type=submit]")).then(refresh);
   });
@@ -380,8 +380,143 @@
     }, button);
   }
 
+  // ---- automation control (1.0.64) ----
+  const STATE_LABEL = { available: "Available", awaiting_staff: "Waiting for staff", pending: "Pending", live: "Live", failed: "Failed", manual_action: "Needs a person", needs_review: "Needs review", not_automated: "Not automated", disabled: "Off", excluded: "Excluded" };
+  async function loadControl() {
+    const [o, sources, lib] = await Promise.all([api("GET", "/overview"), api("GET", "/discovery/sources"), api("GET", "/posters")]);
+    const t = o.totals;
+    const card = (label, value, cap, href) => el("a", { class: "stat", href: href || "#control" }, el("div", { class: "stat-label" }, label), el("div", { class: "stat-num" }, fmt(value)), el("div", { class: "stat-cap" }, cap || ""));
+    $("#ctl-stats").replaceChildren(
+      card("Discovered websites", t.discovered_websites, `${fmt(t.excluded)} excluded (kept as history)`, "#websites"),
+      card("Available today", t.available, "Eligible for the next daily ad"),
+      card("Used", t.used, "Live or pending listing"),
+      card("Pending submissions", t.pending_submissions, "Submitted or queued, site reviewing", "#posts"),
+      card("Live backlinks", t.live_backlinks, `${fmt(t.live_nofollow)} nofollow · ${fmt(t.text_mentions)} text-only · ${fmt(t.lost_links)} lost · ${fmt(t.expired_listings)} expired`, "#posts"),
+      card("Failed submissions", t.failed_submissions, "Last attempt failed", "#posts"),
+      card("Needs a person", t.manual_attention, `Sign-in, CAPTCHA, Cloudflare, terms · ${fmt(t.needs_review)} more need review`),
+      card("New sites for staff", t.awaiting_staff, "Checked clean, waiting to be enabled"));
+    $("#ctl-approve-count").textContent = `${fmt(t.waiting_approval)} waiting · auto-approval ${o.auto_approve ? "ON (operator unlock)" : "locked off"}`;
+    $("#ctl-approve").disabled = !t.waiting_approval;
+    $("#nav-count-approve").textContent = t.waiting_approval ? String(t.waiting_approval) : "";
+    const d = o.duplicate_prevention;
+    $("#ctl-dupes").replaceChildren(
+      el("li", {}, `${fmt(d.one_listing_locks)} website(s) hold their one listing (database lock: a second listing cannot be recorded)`),
+      el("li", {}, `${fmt(d.duplicates_refused)} duplicate submission(s) refused`),
+      el("li", {}, `${fmt(d.unique_posters)} unique posters (one image and one design per format, never generated twice)`),
+      el("li", {}, "A listing URL can be recorded only once; a pending submission is never sent again"));
+    $("#ctl-reports").replaceChildren(...(o.reports.length ? o.reports.map((r) => {
+      const x = r.report || {}; const disc = x.discovery || {}; const post = x.posting || {};
+      const added = typeof disc === "object" ? [...(Array.isArray(disc.catalog?.added) ? disc.catalog.added : []), ...(disc.staff_sources?.added || [])].length : 0;
+      return el("tr", {}, el("td", {}, r.day_key), el("td", {}, pill(r.status)), el("td", {}, String((x.eligible_before || []).length)),
+        el("td", {}, typeof disc === "string" ? disc : `${added} new site(s), ${disc.checked || 0} checked`),
+        el("td", {}, String(post.assigned ?? 0)), el("td", {}, `${post.reused ?? 0} / ${post.rendered ?? 0}`), el("td", {}, String(x.waiting_approval ?? "—")),
+        el("td", {}, el("span", { class: "sub" }, (x.errors || []).join("; ") || "—")));
+    }) : [el("tr", {}, el("td", { colspan: "8", class: "muted" }, "No daily report yet. The first one is written by the next daily run."))]));
+    const siteRows = (rows, empty) => rows.length ? rows.slice(0, 60).map((r) => el("tr", {}, el("td", {}, r.name, el("span", { class: "sub" }, r.domain)), el("td", {}, pill(STATE_LABEL[r.state] || r.state), el("span", { class: "sub" }, r.reason || r.last_status || ""))))
+      : [el("tr", {}, el("td", { colspan: "2", class: "muted" }, empty))];
+    $("#ctl-staff").replaceChildren(...siteRows(o.queues.staff_review, "No new website waiting for staff."));
+    $("#ctl-manual").replaceChildren(...siteRows(o.queues.manual_action, "Nothing needs a person."));
+    $("#ctl-verify").replaceChildren(...(o.queues.verification_review.length ? o.queues.verification_review.map((l) => { const u = safeUrl(l.page_url); return el("tr", {},
+      el("td", {}, u ? el("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, l.domain) : l.domain), el("td", {}, el("span", { class: "sub" }, l.last_error || "")), el("td", {}, when(l.last_checked_at))); })
+      : [el("tr", {}, el("td", { colspan: "3", class: "muted" }, "No blocked link checks."))]));
+    $("#ctl-sources").replaceChildren(...(sources.length ? sources.slice(0, 40).map((x) => el("tr", {}, el("td", {}, x.url, el("span", { class: "sub" }, [x.kind, x.region, x.label].filter(Boolean).join(" · "))),
+      el("td", {}, pill(x.status)), el("td", {}, el("span", { class: "sub" }, x.result || (x.verdict ? `check: ${x.verdict}` : "Waiting for the daily job"))))) 
+      : [el("tr", {}, el("td", { colspan: "3", class: "muted" }, "No staff sources yet."))]));
+    const ps = lib.stats;
+    $("#ctl-poster-stats").textContent = `${fmt(ps.total)} saved · ${fmt(ps.unused)} never used · ${fmt(ps.used)} used · ${fmt(ps.submissions_with_poster)} submissions`;
+    $("#ctl-posters").replaceChildren(...(lib.posters.length ? lib.posters.slice(0, 40).map((p) => {
+      const img = el("img", { alt: p.title || "Poster", hidden: true, style: "max-height:90px;border-radius:6px" });
+      const btn = el("button", { type: "button", class: "ghost", onclick: (e) => run(`Poster #${p.id}`, async () => { show(img, await image(`/posters/${p.id}/image`)); e.target.hidden = true; return "shown"; }, e.target) }, "View");
+      return el("tr", {}, el("td", {}, String(p.id)), el("td", {}, btn, img), el("td", {}, p.title || "—", el("span", { class: "sub" }, p.description || "")), el("td", {}, p.format),
+        el("td", {}, `${p.use_count}×`), el("td", {}, el("span", { class: "sub" }, p.used_on || "not used yet")));
+    }) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, "The library fills on the next daily run."))]));
+  }
+  $("#ctl-refresh").addEventListener("click", (e) => run("Refresh", async () => { await loadControl(); return "updated"; }, e.target));
+  $("#ctl-approve").addEventListener("click", (e) => {
+    const n = ($("#ctl-approve-count").textContent.match(/^\d+/) || ["0"])[0];
+    if (!confirm(`Approve all ${n} waiting ad(s)? Each one will then be submitted to its website. This is recorded with your name.`)) return;
+    run("Approve waiting ads", async () => `${(await api("POST", "/schedule/approve-pending", {})).approved} approved`, e.target).then(refresh);
+  });
+  $("#ctl-sources-form").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = e.target;
+    const body = { urls: f.urls.value, kind: f.kind.value, region: f.region.value || undefined, label: f.label.value || undefined };
+    run("Add to discovery", async () => { const r = await api("POST", "/discovery/sources", body); return `${r.added.length} added, ${r.skipped.length} skipped`; }, f.querySelector("button[type=submit]"))
+      .then(() => { f.urls.value = ""; return loadControl(); });
+  });
+
+  // ---- autonomous operation (2.0.0) ----
+  const linkCell = (u) => u ? el("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, u.replace(/^https?:\/\//, "").slice(0, 60)) : "—";
+  const emptyRow = (n, text) => [el("tr", {}, el("td", { colspan: String(n), class: "muted" }, text))];
+  async function loadAutonomy() {
+    const [d, ads, links] = await Promise.all([api("GET", "/autonomy"), api("GET", "/sheets/poster-ads"), api("GET", "/sheets/live-links")]);
+    const s = d.state;
+    const card = (label, value, cap) => el("div", { class: "stat" }, el("div", { class: "stat-label" }, label), el("div", { class: "stat-num" }, value), el("div", { class: "stat-cap" }, cap || ""));
+    const state = s.emergency_stop ? "STOPPED" : s.active ? "ON" : s.env_disabled ? "OFF (operator)" : s.authorized && !s.enabled ? "OFF" : s.authorized ? "OFF" : "Not authorized";
+    $("#au-stats").replaceChildren(
+      card("Autonomous operation", state, s.emergency_stop ? `Stopped by ${s.stopped_by || "—"}: ${s.stop_reason || ""}` : `${s.mode} mode · policy ${s.policy_version}`),
+      card("Last cycle", s.last_cycle_status || "—", s.last_cycle_at ? `${when(s.last_cycle_at)} · next ${when(s.next_cycle_at)}` : "No cycle yet"),
+      card("Success rate (30 days)", d.success.success_rate == null ? "—" : `${d.success.success_rate}%`, `${fmt(d.success.last_30_days?.published)} live · ${fmt(d.success.last_30_days?.pending)} pending · ${fmt(d.success.last_30_days?.failed)} failed`),
+      card("Eligible websites", fmt(d.eligible_sites.length), "Can take the next ad"),
+      card("Sites set up by policy", fmt(d.decisions.configured || 0), `${fmt(d.decisions.skipped || 0)} skipped · ${fmt(d.decisions.error || 0)} errors`),
+      card("Failures in a row", fmt(s.consecutive_failures), s.consecutive_failures ? "Waiting longer between cycles (backoff)" : "Healthy"));
+    $("#nav-count-auto").textContent = s.emergency_stop ? "STOP" : s.active ? "ON" : "";
+    $("#au-stop-state").textContent = s.emergency_stop ? `on since ${when(s.stopped_at)}` : "off";
+    $("#au-stop").hidden = !!s.emergency_stop; $("#au-resume").hidden = !s.emergency_stop;
+    $("#au-auth-state").textContent = s.authorized ? `authorized by ${s.authorized_by} · ${when(s.authorized_at)}` : "not authorized";
+    $("#au-auth-form").confirm.placeholder = d.confirm_phrase;
+    $("#au-disable").hidden = !s.enabled;
+    $("#au-auth-text").textContent = s.active ? "Autonomous publishing is ON under the policy below. Switch it off here, or use the emergency stop to halt submissions at once." : "Autonomous publishing is off until the owner authorizes it. Type the phrase exactly; your authorization, the time and the policy version are recorded.";
+    const f = $("#au-settings");
+    for (const k of ["cycle_minutes", "configure_per_cycle", "check_per_cycle", "review_retry_days"]) if (document.activeElement !== f[k]) f[k].value = s.settings[k];
+    f.accept_terms_checkbox.checked = !!s.settings.accept_terms_checkbox; f.try_submit_pages.checked = !!s.settings.try_submit_pages;
+    $("#au-eligible-count").textContent = `${d.eligible_sites.length} now`;
+    $("#au-eligible").replaceChildren(...(d.eligible_sites.length ? d.eligible_sites.map((x) => el("tr", {}, el("td", {}, x.name, el("span", { class: "sub" }, x.domain)))) : emptyRow(1, "No website can take an ad right now. The engine keeps looking; zero submissions is fine.")));
+    $("#au-failures").replaceChildren(...(d.failures.length ? d.failures.map((x) => el("tr", {}, el("td", {}, x.domain), el("td", {}, pill(x.status)), el("td", {}, el("span", { class: "sub" }, (x.last_error || "").slice(0, 200))))) : emptyRow(3, "No failures.")));
+    $("#au-decisions").textContent = Object.entries(d.decisions).map(([k, v]) => `${v} ${k}`).join(" · ");
+    $("#au-reviews").replaceChildren(...(d.reviews.length ? d.reviews.map((x) => el("tr", {}, el("td", {}, x.domain), el("td", {}, pill(x.decision, x.decision === "configured" ? "ok" : x.decision === "error" ? "bad" : "warn")), el("td", {}, el("span", { class: "sub" }, x.reason || "")), el("td", {}, when(x.reviewed_at)))) : emptyRow(4, "No website has been reviewed by the policy yet.")));
+    $("#au-runs").replaceChildren(...(d.runs.length ? d.runs.map((r) => el("tr", {}, el("td", {}, String(r.id)), el("td", {}, when(r.started_at)), el("td", {}, pill(r.status, r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : "warn")),
+      el("td", {}, el("span", { class: "sub" }, Object.keys(r.steps || {}).join(", "))), el("td", {}, el("span", { class: "sub" }, (r.errors || []).join("; ") || "—")))) : emptyRow(5, "No cycle yet.")));
+    $("#au-ads").replaceChildren(...(ads.length ? ads.map((x) => el("tr", {}, el("td", {}, x.site_name, el("span", { class: "sub" }, x.domain)), el("td", {}, pill(x.state, x.state === "Live" ? "ok" : /Pending/.test(x.state) ? "warn" : /Failed|Rejected|lost|Expired/.test(x.state) ? "bad" : "")), el("td", {}, linkCell(x.listing_url)))) : emptyRow(3, "No ads yet.")));
+    $("#au-links").replaceChildren(...(links.length ? links.map((x) => el("tr", {}, el("td", {}, x.site_name, el("span", { class: "sub" }, x.domain)), el("td", {}, x.link_type), el("td", {}, linkCell(x.listing_url)))) : emptyRow(3, "No live links yet.")));
+    $("#au-backups").replaceChildren(...(d.backups.length ? d.backups.map((b) => el("tr", {}, el("td", {}, b.file), el("td", {}, b.kind), el("td", {}, `${Math.round((b.bytes || 0) / 1024)} KB`), el("td", {}, when(b.created_at)))) : emptyRow(4, "The first daily copy is made shortly after start.")));
+    $("#au-activity").replaceChildren(...(d.activity.length ? d.activity.map((a) => el("tr", {}, el("td", {}, when(a.created_at)), el("td", {}, a.action, el("span", { class: "sub" }, `${a.entity} ${a.entity_id}`)), el("td", {}, el("span", { class: "sub" }, a.actor)))) : emptyRow(3, "No activity yet.")));
+  }
+  async function downloadList(list, button) {
+    return run(`Download ${list}`, async () => {
+      const res = await fetch(`${API}/sheets/${list}/export.xlsx`, { cache: "no-store", headers: { "x-marketing-key": sessionStorage.getItem(KEY) || "" } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      const name = (res.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || `tenderhub-${list}.xlsx`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = el("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return `downloaded ${name}`;
+    }, button);
+  }
+  $("#au-refresh").addEventListener("click", (e) => run("Refresh", async () => { await loadAutonomy(); return "updated"; }, e.target));
+  $("#au-run").addEventListener("click", (e) => run("Autonomous cycle", async () => { const r = await api("POST", "/autonomy/run", {}); await loadAutonomy(); return r.skipped || `cycle #${r.run}: ${(r.errors || []).length} problem(s)`; }, e.target));
+  $("#au-stop").addEventListener("click", (e) => {
+    const reason = prompt("Emergency stop: every automated submission stops now. Reason (recorded):", "Emergency stop");
+    if (reason === null) return;
+    run("Emergency stop", async () => { await api("POST", "/autonomy/stop", { reason }); await loadAutonomy(); return "stopped"; }, e.target);
+  });
+  $("#au-resume").addEventListener("click", (e) => { if (confirm("Resume automated submissions?")) run("Resume", async () => { await api("POST", "/autonomy/resume", {}); await loadAutonomy(); return "resumed"; }, e.target); });
+  $("#au-auth-form").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = e.target;
+    if (!confirm("Authorize autonomous publishing? The engine will then approve and submit ads that pass the policy without asking. You can switch it off or use the emergency stop at any time.")) return;
+    run("Authorize", async () => { await api("POST", "/autonomy/authorize", { confirm: f.confirm.value }); f.confirm.value = ""; await loadAutonomy(); return "autonomous publishing authorized"; }, f.querySelector("button[type=submit]"));
+  });
+  $("#au-disable").addEventListener("click", (e) => { if (confirm("Switch autonomous publishing off? Ads will wait for staff approval again.")) run("Switch off", async () => { await api("POST", "/autonomy/disable", {}); await loadAutonomy(); return "switched off"; }, e.target); });
+  $("#au-settings").addEventListener("submit", (e) => {
+    e.preventDefault(); const f = e.target;
+    const body = { cycle_minutes: Number(f.cycle_minutes.value), configure_per_cycle: Number(f.configure_per_cycle.value), check_per_cycle: Number(f.check_per_cycle.value), review_retry_days: Number(f.review_retry_days.value), accept_terms_checkbox: f.accept_terms_checkbox.checked, try_submit_pages: f.try_submit_pages.checked };
+    run("Save settings", async () => { await api("PUT", "/autonomy/settings", body); await loadAutonomy(); return "saved"; }, f.querySelector("button[type=submit]"));
+  });
+  $("#au-backup").addEventListener("click", (e) => run("Back up", async () => { const b = await api("POST", "/backups", {}); await loadAutonomy(); return `${b.file} (${Math.round(b.bytes / 1024)} KB)`; }, e.target));
+  $("#au-dl-ads").addEventListener("click", (e) => downloadList("poster-ads", e.target));
+  $("#au-dl-links").addEventListener("click", (e) => downloadList("live-links", e.target));
+
   async function refresh() {
-    try { await Promise.all([loadStatus(), loadMailboxes(), loadConnector(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulkTargets(), loadBulk()]); }
+    try { await Promise.all([loadAutonomy(), loadStatus(), loadMailboxes(), loadConnector(), loadSites(), loadActivity(), loadPosts(), loadSchedule(), loadPublished(), loadFinder(), loadPublishedLinks(), loadBulkTargets(), loadBulk(), loadHuman(), loadControl()]); }
     catch (e) { if (e.message !== "Forbidden") result("Refresh", e.message, true); }
     finally { renderStats(); }
   }
@@ -421,10 +556,13 @@
   // ---- sections (hash based) ----
   const SECTIONS = {
     overview: ["Overview", "Backlink engine health, today's posters and recent activity."],
+    autonomy: ["Autonomous operation", "24/7 policy-based operation: authorization, emergency stop, settings, decisions, cycles, lists and backups."],
+    control: ["Automation control", "Daily job reports, approvals, poster library, discovery sources and work queues."],
     websites: ["Websites", "Every backlink website: security, sign-in, credentials and publishing permission."],
     automation: ["Today's automation", "Select websites and follow the queued process step by step."],
+    human: ["Human steps", "Sign-ins and checks a person completes in the VPS browser; saved sessions, learned steps and first-post approvals."],
     finder: ["Free-site finder", "How new free websites are collected, checked and handed to staff."],
-    daily: ["Daily posters", "The 24/7 schedule: up to 10 posters a day, one website each."],
+    daily: ["Daily posters", "The 24/7 schedule: up to 3 ads a day, one website each."],
     posts: ["Posts & published", "Prepared posts, posters and live listing URLs."],
     accounts: ["Accounts", "Shared sign-in identity and the Gmail inbox for verification emails."],
     activity: ["Activity", "Results of your actions and the engine's activity log."],
@@ -583,7 +721,100 @@
   verificationDialog.addEventListener("close", () => {
     clearInterval(verificationTimer);const id=verificationId;verificationId=null;$("#verification-text").value="";
     if(id)void api("DELETE","/verification/sessions/"+id).catch(()=>{});
+    setTimeout(()=>void loadHuman().catch(()=>{}),1500);
   });
+
+  // ---- Human steps (human-in-the-loop onboarding) ----
+  let humanData = null, humanPicked = new Set();
+  const cell = (...k) => el("td", {}, ...k);
+  const btn = (label, fn, cls = "ghost") => { const b = el("button", { type: "button", class: cls }, label); b.addEventListener("click", (e) => fn(e.target)); return b; };
+  const ROLE = { login: "sign-in", register: "sign-up", code_entry: "code", email_confirmation: "email link", security_check: "security check", third_party_sign_in: "Google/other sign-in", listing_form: "listing form", signed_in: "signed in", page: "page" };
+  async function attachVerification(sessionId, domain) {
+    verificationId = sessionId;
+    $("#verification-title").textContent = "Chromium verification - " + domain;
+    $("#verification-frame").hidden = true;
+    if (!verificationDialog.open) verificationDialog.showModal();
+    await verificationFrame();
+    clearInterval(verificationTimer);
+    verificationTimer = setInterval(() => { if (!document.hidden) void verificationFrame().catch(() => {}); }, 2500);
+  }
+  async function showTestShot(t, button) {
+    await run(`${t.domain}: test-fill screenshot`, async () => {
+      $("#proof-title").textContent = `${t.name} — test fill #${t.id}`;
+      $("#proof-text").textContent = `Status ${t.status}. ${t.last_error || ""} Nothing was submitted.`;
+      const shot = t.has_screenshot ? await image(`/publications/${t.id}/artifact`).catch(() => null) : null;
+      $("#proof-shot").hidden = !shot; $("#proof-shot-none").hidden = !!shot; if (shot) show($("#proof-shot"), shot);
+      $("#proof-poster").hidden = true; $("#proof-poster-none").hidden = true; $("#proof-live").hidden = true; $("#proof-dash").hidden = true;
+      $("#proof-dialog").showModal();
+      return "opened";
+    }, button);
+  }
+  $("#proof-dialog").addEventListener("close", () => { $("#proof-dash").hidden = false; });
+  const STATUS_TONE = { NEEDS_HUMAN: "warn", BROWSER_OPEN: "warn", HUMAN_VERIFIED: "warn", SESSION_SAVED: "ok", TEST_FILLED: "ok", AWAITING_APPROVAL: "warn", PUBLISHED: "ok", BLOCKED: "bad", FAILED: "bad" };
+  function statusPill(s, note) { const p = pill(s || "—", STATUS_TONE[s] || ""); if (note) p.title = note; return p; }
+  function renderHumanStatuses(d) {
+    const rows = (d.statuses && d.statuses.sites) || [];
+    const counts = {}; rows.forEach(r => { counts[r.status] = (counts[r.status] || 0) + 1; });
+    $("#human-status-counts").textContent = rows.length ? Object.entries(counts).map(([k, v]) => k + " " + v).join(" · ") : "";
+    $("#human-statuses").replaceChildren(...(rows.length ? rows.map(r => el("tr", {}, cell(el("strong", {}, r.name), el("div", { class: "muted" }, r.domain)), cell(statusPill(r.status)),
+      cell(el("span", { class: "muted" }, r.note || "—")), cell(when(r.since)),
+      cell(r.status === "BLOCKED" ? btn("Unblock", (t) => run(r.domain + ": unblock", () => api("PUT", "/sites/" + r.site_id + "/human-status", { status: null }), t).then(loadHuman), "")
+        : btn("Mark blocked", (t) => { const why = prompt("Why is " + r.domain + " blocked?"); if (why) run(r.domain + ": mark blocked", () => api("PUT", "/sites/" + r.site_id + "/human-status", { status: "BLOCKED", note: why }), t).then(loadHuman); }, "danger"))))
+      : [el("tr", {}, el("td", { colspan: 5, class: "muted" }, "No website is in the human workflow."))]));
+  }
+  function renderHuman() {
+    const d = humanData; if (!d) return;
+    const b = d.browser;
+    $("#human-browser-state").textContent = `Browsers open: ${b.open.length} of ${b.max_sessions}` + (b.queue.length ? ` · waiting in queue: ${b.queue.map(q => q.name).join(", ")}` : " · queue empty") + (b.last_queue_error ? ` · last queue problem: ${b.last_queue_error}` : "");
+    renderHumanStatuses(d);
+    $("#human-need-count").textContent = `${d.needs_person.length} website(s)`;
+    $("#nav-count-human").textContent = d.needs_person.length ? String(d.needs_person.length) : "";
+    $("#human-needs").replaceChildren(...d.needs_person.map(n => {
+      const box = el("input", { type: "checkbox", "aria-label": "Queue " + n.domain }); box.checked = humanPicked.has(n.site_id);
+      box.addEventListener("change", () => { if (box.checked) humanPicked.add(n.site_id); else humanPicked.delete(n.site_id); });
+      const action = n.open_session_id ? btn("View browser", () => attachVerification(n.open_session_id, n.domain), "")
+        : btn("Open browser", (t) => openVerification({ id: n.site_id, domain: n.domain }, t).then(loadHuman), "");
+      return el("tr", {}, cell(box), cell(el("strong", {}, n.name), el("div", { class: "muted" }, n.domain)),
+        cell(pill(n.label, n.posting_may_still_block ? "bad" : "warn")), cell(statusPill(n.status, n.status_note)), cell(el("span", { class: "muted" }, n.why || "—")),
+        cell(n.session ? pill(n.session.status) : "none"), cell(n.workflow ? pill(n.workflow.status) : "—"), cell(action));
+    }));
+    $("#human-open").replaceChildren(...(b.open.length ? b.open.map(o => {
+      const site = d.needs_person.find(n => n.site_id === o.site_id) || d.sessions.find(s => s.site_id === o.site_id);
+      const domain = site?.domain || ("site " + o.site_id);
+      return el("tr", {}, cell(domain), cell(el("span", { class: "muted" }, o.url)), cell(String(o.workflow_steps)), cell(when(o.expires_at)),
+        cell(btn("View", () => attachVerification(o.session_id, domain), ""), btn("Close", (t) => run(domain + ": close browser", () => api("DELETE", "/verification/sessions/" + o.session_id), t).then(loadHuman))));
+    }) : [el("tr", {}, el("td", { colspan: 5, class: "muted" }, "No browser open."))]));
+    $("#human-sessions").replaceChildren(...(d.sessions.length ? d.sessions.map(s => el("tr", {}, cell(s.name), cell(pill(s.status)), cell(s.established_by), cell(when(s.expires_at)),
+      cell(btn("Check", (t) => run(s.domain + ": check session", async () => { const r = await api("POST", `/sites/${s.site_id}/session/check`); return r.reason; }, t).then(loadHuman)),
+        btn("Forget", (t) => { if (confirm(`Forget the saved sign-in for ${s.domain}? The account on the site stays.`)) run(s.domain + ": forget session", () => api("DELETE", `/sites/${s.site_id}/session`), t).then(loadHuman); }, "danger"))))
+      : [el("tr", {}, el("td", { colspan: 5, class: "muted" }, "No saved sessions."))]));
+    $("#human-workflows").replaceChildren(...(d.workflows.length ? d.workflows.map(w => el("tr", {},
+      cell(w.name), cell(pill(w.status === "reviewed" ? "verified" : w.session_saved ? "observed" : "incomplete", w.status === "reviewed" ? "ok" : w.session_saved ? "warn" : "bad")),
+      cell(w.roles.map(r => ROLE[r] || r).join(" → ")), cell(String(w.uncertain_count)), cell(when(w.observed_at)),
+      cell(btn("Steps", () => { const p = $("#human-workflow-detail"); p.hidden = false; p.textContent = `${w.domain}\n` + w.steps.map((s, i) => `${i + 1}. ${ROLE[s.role] || s.role}${s.uncertain ? " (uncertain)" : ""}  ${s.url}\n` + s.fields.map(f => `     field ${f.selector}  [${f.type}] ${f.label}${f.human_only ? "  (person only)" : ""}${f.uncertain ? "  ?" : ""}`).join("\n") + (s.buttons.length ? "\n     buttons: " + s.buttons.map(x => x.text || x.selector).join(" | ") : "")).join("\n"); p.scrollIntoView({ block: "nearest" }); }),
+        w.session_saved && w.status !== "reviewed" ? btn("Mark reviewed", (t) => run(w.domain + ": review workflow", () => api("POST", `/sites/${w.site_id}/workflow/review`), t).then(loadHuman), "") : "")))
+      : [el("tr", {}, el("td", { colspan: 6, class: "muted" }, "Nothing observed yet. Open a browser for a website and complete its sign-in."))]));
+    $("#human-tests").replaceChildren(...(d.tests.length ? d.tests.map(t => el("tr", {}, cell(t.name), cell(pill(t.status, t.status === "DRY_RUN" ? "ok" : "bad")), cell(when(t.updated_at)),
+      cell(btn("Screenshot", (x) => showTestShot(t, x)), btn("Test again", (x) => run(t.domain + ": test fill", async () => { const r = await api("POST", `/sites/${t.site_id}/test-fill`); return `#${r.publication.id} ${r.publication.status}`; }, x).then(loadHuman)))))
+      : [el("tr", {}, el("td", { colspan: 4, class: "muted" }, "No test fills yet."))]));
+    $("#human-approvals").replaceChildren(...(d.approvals.length ? d.approvals.map(a => el("tr", {}, cell(a.name), cell(a.test ? pill(a.test.status, a.test.status === "DRY_RUN" ? "ok" : "bad") : "not tested"),
+      cell(a.held_publication_id ? "#" + a.held_publication_id : "—"),
+      cell(a.test && a.test.status === "DRY_RUN" && a.test.has_screenshot ? btn("Approve first post", (t) => { if (confirm(`Approve the first live post on ${a.domain}? Check its test-fill screenshot first.`)) run(a.domain + ": approve first post", async () => { const r = await api("POST", `/sites/${a.site_id}/first-live/approve`); return r.requeued ? `approved; ${r.requeued} held post queued` : "approved"; }, t).then(loadHuman); }, "") : el("span", { class: "muted" }, "test fill first"))))
+      : [el("tr", {}, el("td", { colspan: 4, class: "muted" }, "Nothing waiting."))]));
+    const failed = [...d.failed.sessions.map(s => ({ name: s.name, what: "session " + s.status, detail: "Saved sign-in no longer valid.", at: s.last_checked_at })),
+      ...d.failed.publications.map(p => ({ name: p.name, what: `${p.mode} #${p.id} ${p.status}`, detail: p.last_error, at: p.updated_at }))];
+    $("#human-failed").replaceChildren(...(failed.length ? failed.map(f => el("tr", {}, cell(f.name), cell(pill(f.what, "bad")), cell(el("span", { class: "muted" }, f.detail || "—")), cell(when(f.at))))
+      : [el("tr", {}, el("td", { colspan: 4, class: "muted" }, "Nothing failed in the last 14 days."))]));
+  }
+  async function loadHuman() { humanData = await api("GET", "/human/overview"); renderHuman(); }
+  $("#human-refresh").addEventListener("click", (e) => run("Human steps", async () => { await loadHuman(); return "updated"; }, e.target));
+  $("#human-queue-start").addEventListener("click", (e) => run("Open in turn", async () => {
+    if (!humanPicked.size) throw new Error("Tick the websites to open first.");
+    const r = await api("POST", "/human/queue", { site_ids: [...humanPicked] }); humanPicked.clear(); await loadHuman();
+    return `${r.open.length} open, ${r.queue.length} waiting`;
+  }, e.target));
+  $("#human-queue-stop").addEventListener("click", (e) => run("Stop queue", async () => { await api("DELETE", "/human/queue"); await loadHuman(); return "queue cleared; open browsers stay open"; }, e.target));
+  setInterval(() => { if (sessionStorage.getItem(KEY) && !document.hidden && location.hash === "#human") void loadHuman().catch(() => {}); }, 10000);
 
 
   let bulkTimer=null, bulkSelected=null, bulkCandidates=[], bulkChoosing=false, bulkActive=false;
@@ -635,7 +866,7 @@
     if(checkOnly){
       if(item.status==="blocked"||item.status==="removed")steps.append(el("li",{class:"bad"},item.status==="removed"?"Removed":"Blocked"));
       else if(item.status==="needs_setup"||item.status==="needs_person"||item.status==="needs_review")steps.append(el("li",{class:"active"},"Staff setup"));
-      else steps.append(el("li",{},"Ready"));
+      else if(item.status==="checked")steps.append(el("li",{},"Check complete"));
       return steps;
     }
     steps.append(el("li",{class:item.poster_path?"done":item.status==="preparing"?"active":""},item.poster_path?"Poster ready":item.content_id?"Post ready":stopped?"No poster":"Poster"),
@@ -672,7 +903,7 @@
     $("#bulk-items").replaceChildren(...d.items.map(item=>el("tr",{},
       el("td",{},item.site_name||item.domain,el("span",{class:"sub"},item.domain)),
       el("td",{},bulkSteps(item,d.run.action==="check_only")),
-      el("td",{},pill(item.status),el("span",{class:"sub"},item.reason||"Waiting for the engine"),item.publication_status?el("span",{class:"sub"},item.publication_status):null,item.content_id?el("a",{href:"#posts"},"View post #"+item.content_id):null),
+      el("td",{},pill(checkOnly && item.status==="checked" ? (bulkCandidates.some(site=>site.site_id===item.site_id && bulkReady(site)) ? "ready" : "needs_setup") : item.status),el("span",{class:"sub"},item.reason||"Waiting for the engine"),item.publication_status?el("span",{class:"sub"},item.publication_status):null,item.content_id?el("a",{href:"#posts"},"View post #"+item.content_id):null),
       el("td",{},checkOnly?"Read-only check":item.live_url&&safeUrl(item.live_url)?el("a",{href:safeUrl(item.live_url),target:"_blank",rel:"noopener noreferrer"},item.live_url):item.publication_id?"Not public yet":"No submission"))));
     if(d.active||d.items.some(i=>i.publication_status==="SUBMITTED_PENDING_REVIEW"))bulkTimer=setTimeout(()=>void loadBulk().catch(()=>{}),d.active?4000:30000);
   }

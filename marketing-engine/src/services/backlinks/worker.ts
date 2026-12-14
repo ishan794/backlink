@@ -8,6 +8,10 @@ import { BacklinkBrowser } from "./browser.js";
 import { BacklinkMonitor } from "./monitor.js";
 import { publisherFor, PublishError, allowsOnlyOneListing, requiresSiteCredential } from "./publishers.js";
 import { BacklinkError, fromSql, logActivity, redact, sqlNow, sqlTime } from "./common.js";
+import { FIRST_LIVE_CHECK, needsFirstLiveApproval } from "./first-approval.js";
+import { SiteLocks } from "./locks.js";
+import { PosterLibrary } from "./posters.js";
+import { emergencyStopped } from "./autonomy-stop.js";
 
 const MAX_ATTEMPTS = 3;
 const STALE_CLAIM_MS = 15 * 60_000;
@@ -66,6 +70,10 @@ export async function finalVerification(site: any, content: any, mode: "test" | 
       if (!add("authenticated", session.valid, session.reason)) return checks;
     }
   }
+  if (mode === "live" && await needsFirstLiveApproval(site)) {
+    add(FIRST_LIVE_CHECK, false, "First live post on this website: a person approves it after checking the test-fill screenshot (Human steps → Pending approvals).");
+    return checks;
+  }
   // A directory that accepts one listing per business must not receive a
   // second submission, including when the first result is still under review.
   if (allowsOnlyOneListing(site)) {
@@ -98,6 +106,10 @@ export class BacklinkWorker {
     if (mode === "live") {
       const live = await queryOne<any>("SELECT id FROM backlink_publications WHERE site_id = ? AND content_id = ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW')", [site.id, contentId]);
       if (live) throw new BacklinkError("This content is already published or in progress on this site.", 409);
+      // One listing per website (the default): refuse while another listing is pending or live there.
+      if (allowsOnlyOneListing(site) && await SiteLocks.held(site.id)) {
+        throw new BacklinkError("This website accepts one listing and a listing is already pending or live there.", 409);
+      }
     }
     const manual = !publisherFor(site);
     const status = manual ? (mode === "test" ? "DRY_RUN" : "AWAITING_MANUAL") : "QUEUED";
@@ -105,6 +117,15 @@ export class BacklinkWorker {
       `INSERT INTO backlink_publications (site_id, content_id, mode, status, idempotency_key, next_attempt_at, requested_by, last_error)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [site.id, contentId, mode, status, key, sqlNow(), actor, manual && mode === "test" ? "Manual site: test mode only confirms the content is ready." : null]);
+    if (mode === "live" && allowsOnlyOneListing(site)) {
+      try { await SiteLocks.acquire(site.id, res.lastInsertRowid); }
+      catch (e) {
+        // Another request took the lock between the check and the insert: keep the row as history, never submit it.
+        await execute("UPDATE backlink_publications SET status = 'CANCELLED', last_error = ? WHERE id = ?", [(e as Error).message.slice(0, 300), res.lastInsertRowid]);
+        throw e;
+      }
+    }
+    if (mode === "live") await PosterLibrary.linkPublication(contentId, res.lastInsertRowid);
     await logActivity("backlink_publication", res.lastInsertRowid, "PUBLICATION_QUEUED", actor, { siteId: site.id, contentId, mode, status });
     return queryOne("SELECT * FROM backlink_publications WHERE id = ?", [res.lastInsertRowid]);
   }
@@ -129,6 +150,11 @@ export class BacklinkWorker {
 
   /** Re-queue after a human fixed the cause (re-login, edited content). Never for ambiguous submissions. */
   static async retry(publicationId: number, actor: string) {
+    const pub = await queryOne<any>("SELECT p.id, p.mode, p.site_id FROM backlink_publications p WHERE p.id = ?", [publicationId]);
+    if (pub?.mode === "live") {
+      const site = await BacklinkRegistry.get(pub.site_id);
+      if (allowsOnlyOneListing(site)) await SiteLocks.acquire(site.id, publicationId);
+    }
     const res = await execute(
       "UPDATE backlink_publications SET status = 'QUEUED', attempt_count = 0, next_attempt_at = ?, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('FAILED','FAILED_VERIFICATION','NEEDS_HUMAN')",
       [sqlNow(), publicationId]);
@@ -155,6 +181,8 @@ export class BacklinkWorker {
   /** Process due publications. Safe to call repeatedly and after a restart. */
   static async runDue(limit = 5, actor = "SYSTEM_WORKER", { scheduledOnly = false, publicationIds = undefined as number[] | undefined } = {}) {
     if (this.running) return { skipped: "A backlink worker pass is already running." };
+    // Emergency stop: live submissions wait; test fills (nothing submitted) still run.
+    const stopped = await emergencyStopped();
     this.running = true;
     const summary = { processed: 0, published: 0, dry_run: 0, failed: 0, retry: 0, needs_human: 0, needs_review: 0, reclaimed: 0 };
     const scheduleScope = scheduledOnly
@@ -172,7 +200,7 @@ export class BacklinkWorker {
       summary.reclaimed = stale.changes;
 
       // A restart in test mode must not consume an approved live job.
-      const modeScope = scheduledOnly && CONFIG.BACKLINK_MODE !== "live" ? " AND mode = 'test'" : "";
+      const modeScope = (scheduledOnly && CONFIG.BACKLINK_MODE !== "live") || stopped ? " AND mode = 'test'" : "";
       const due = await queryAll<any>(
         `SELECT id FROM backlink_publications WHERE status IN ('QUEUED','RETRY') AND (next_attempt_at IS NULL OR next_attempt_at <= ?)${scheduleScope}${publicationScope}${modeScope} ORDER BY id LIMIT ?`,
         [sqlNow(), Math.min(limit, 20)]);

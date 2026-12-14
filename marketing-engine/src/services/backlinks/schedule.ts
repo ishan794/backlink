@@ -9,10 +9,23 @@ import { BacklinkMonitor } from "./monitor.js";
 import { allowsOnlyOneListing, requiresSiteCredential, type FormConfig } from "./publishers.js";
 import { allDesigns, parseDesignKey, saveAdPosterWithHash, AD_POSTER_DESIGN_COUNT, AD_POSTER_FORMATS, type AdPosterFormat } from "./ad-poster.js";
 import { BacklinkError, logActivity, sqlNow, isPaidOnly } from "./common.js";
+import { needsFirstLiveApproval } from "./first-approval.js";
+import { PosterLibrary } from "./posters.js";
+import { JobLock, SiteLocks } from "./locks.js";
+import { emergencyStopped } from "./autonomy-stop.js";
+import { checkCandidates, runDiscoveryIfDue } from "./discovery.js";
+import { DiscoverySources } from "./sources.js";
+
+/**
+ * Auto-approval is locked off. Every scheduled ad waits for a person to approve
+ * it. Only an operator can unlock it, with BACKLINK_ALLOW_AUTO_APPROVE=true in
+ * the deployment; the admin panel and API cannot switch it on.
+ */
+export const AUTO_APPROVE_ALLOWED = () => process.env.BACKLINK_ALLOW_AUTO_APPROVE === "true";
 
 /**
  * Daily poster batch. On each posting day (Sri Lanka time, from slot_hour) the
- * engine makes `daily_posters` (up to 10) TenderHub posters and gives each one
+ * engine prepares `daily_posters` (up to 3) TenderHub ads and gives each one
  * to a different eligible website: one poster, one website. Rules:
  *   - a poster design (headline × sub line × colour) and an image are never
  *     used twice (unique indexes on backlink_daily_posters);
@@ -25,9 +38,11 @@ import { BacklinkError, logActivity, sqlNow, isPaidOnly } from "./common.js";
  *     and prohibited sites are never picked;
  *   - if fewer websites are eligible than posters, the remaining posters are
  *     still made and recorded as "no website" — nothing else is submitted.
- * Every ad waits for approval unless an admin switched auto-approve on. Rows
- * are keyed by (day, slot), so restarts and redeploys never duplicate a
- * poster or post.
+ * Every ad waits for approval (auto-approval is locked off). Posters come from
+ * the poster library first; a new poster is rendered only when a website is
+ * waiting and no saved poster fits it, so no poster is made on a day without
+ * websites. Rows are keyed by (day, slot), so restarts and redeploys never
+ * duplicate a poster or post.
  */
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const COLOMBO_OFFSET_MS = 5.5 * 3600_000;
@@ -89,6 +104,7 @@ export function dailyCounts(rows: Array<{ status: string; poster_path?: string |
 }
 
 let running = false;
+let upgraded = false;
 let lastMonitorDay = "";
 
 const ROWS_SQL = `SELECT d.*, s.name AS site_name, s.domain, r.status AS run_status, r.publication_id, p.status AS publication_status, p.live_url
@@ -99,7 +115,7 @@ export class BacklinkSchedule {
   static async settings(): Promise<ScheduleSettings> {
     const r = await queryOne<any>("SELECT * FROM backlink_schedule WHERE id = 1");
     return {
-      enabled: !!r?.enabled, daily_posters: r?.daily_posters ?? 3, per_site_weekly_limit: r?.per_site_weekly_limit ?? 1, auto_approve: !!r?.auto_approve,
+      enabled: !!r?.enabled, daily_posters: r?.daily_posters ?? 3, per_site_weekly_limit: r?.per_site_weekly_limit ?? 1, auto_approve: !!r?.auto_approve && AUTO_APPROVE_ALLOWED(),
       slot_days: String(r?.slot_days || "mon,tue,wed,thu,fri").split(",").filter((d) => (WEEKDAYS as readonly string[]).includes(d)),
       slot_hour: r?.slot_hour ?? 10, last_run_at: r?.last_run_at ?? null, last_result: r?.last_result ?? null, updated_by: r?.updated_by ?? null,
     };
@@ -112,9 +128,12 @@ export class BacklinkSchedule {
       if (!Number.isInteger(n) || n < min || n > max) throw new BacklinkError(`${name} must be a whole number from ${min} to ${max}.`);
       return n;
     };
+    if (input.auto_approve === true && !AUTO_APPROVE_ALLOWED()) {
+      throw new BacklinkError("Auto-approval is locked off: every ad must be approved by a person.", 409);
+    }
     const next = {
       enabled: input.enabled ?? cur.enabled,
-      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, 10, "Posters per day"),
+      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, 3, "Posters per day"),
       per_site_weekly_limit: input.per_site_weekly_limit === undefined ? cur.per_site_weekly_limit : int(input.per_site_weekly_limit, 1, 5, "Ads per site per week"),
       auto_approve: input.auto_approve ?? cur.auto_approve,
       slot_days: input.slot_days === undefined ? cur.slot_days : input.slot_days.map((d) => String(d).toLowerCase().slice(0, 3)).filter((d) => (WEEKDAYS as readonly string[]).includes(d)),
@@ -177,6 +196,7 @@ export class BacklinkSchedule {
       if (site.week_runs >= s.per_site_weekly_limit) continue;
       if (isPaidOnly(site.cost)) continue; // free plans only: a paid-only site never gets a poster
       if (["needs_human", "blocked"].includes(site.login_status)) continue;
+      if (await needsFirstLiveApproval(site)) continue; // a person approves the first live post on a new website
       if (allowsOnlyOneListing(site)) {
         const prior = await queryOne("SELECT id FROM backlink_publications WHERE site_id = ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW')", [site.id]);
         if (prior) continue;
@@ -193,20 +213,92 @@ export class BacklinkSchedule {
    */
   static async tick(actor = "SYSTEM_SCHEDULE", force = false, now = new Date()) {
     if (running) return { made: 0, note: "A scheduler pass is already running." };
+    if (await emergencyStopped()) return { made: 0, note: "Emergency stop is on: no ads are made or submitted." };
     running = true;
+    const holder = `${actor}:${process.pid}:${now.getTime()}`;
     try {
+      if (!upgraded) { upgraded = true; await PosterLibrary.backfill(); await SiteLocks.backfill(); }
       await this.sync(actor);
       const s = await this.settings();
       const c = colombo(now);
-      // Daily backlink monitor (checks published links are still live).
-      if (s.enabled && lastMonitorDay !== c.dayKey && c.hour >= 3) { lastMonitorDay = c.dayKey; await BacklinkMonitor.runDue(25, 24).catch(() => undefined); }
       if (!s.enabled && !force) return { made: 0, note: "Schedule is off." };
       if (!force && !s.slot_days.includes(WEEKDAYS[c.dow])) return { made: 0, note: "Today is not a posting day." };
       if (!force && c.hour < s.slot_hour) return { made: 0, note: "Today's posters are not due yet." };
-      return await this.runDay(c, s, actor);
+      // One daily job at a time, across timers, manual runs and pod restarts.
+      if (!await JobLock.acquire("daily", holder, 2 * 3600_000, now)) return { made: 0, note: "The daily job is already running." };
+      try {
+        return await this.dailyJob(c, s, actor);
+      } finally {
+        await JobLock.release("daily", holder);
+      }
     } finally {
       running = false;
     }
+  }
+
+  /**
+   * The daily job, in order: 1 posters, 2 eligible websites, 3 discovery,
+   * 4-5 posters to websites (ads wait for approval), 6 records, 7 link checks,
+   * 8 stored report. Steps 1-3 and 7-8 run once a day; later passes the same
+   * day only fill slots a newly available website can take.
+   */
+  private static async dailyJob(c: ReturnType<typeof colombo>, s: ScheduleSettings, actor: string) {
+    const existing = await queryOne<{ status: string }>("SELECT status FROM backlink_daily_reports WHERE day_key = ?", [c.dayKey]);
+    if (existing && existing.status !== "running") return this.runDay(c, s, actor);
+    await execute("INSERT OR REPLACE INTO backlink_daily_reports (day_key, status, started_at) VALUES (?, 'running', CURRENT_TIMESTAMP)", [c.dayKey]);
+    const errors: string[] = [];
+    const step = async <T>(name: string, fn: () => Promise<T>): Promise<T | null> => {
+      try { return await fn(); } catch (e) { errors.push(`${name}: ${e instanceof Error ? e.message.split("\n")[0].slice(0, 200) : "failed"}`); return null; }
+    };
+    const report: Record<string, unknown> = { day: c.dayKey, mode: CONFIG.BACKLINK_MODE, auto_approve: false };
+    report.posters_before = await step("posters", () => PosterLibrary.stats());
+    report.eligible_before = (await step("eligible", () => this.eligible(c.dayKey, s)))?.map((x: any) => x.domain) ?? [];
+    if (CONFIG.BACKLINK_DISCOVERY_ENABLED) {
+      const catalog = await step("discovery catalog", async () => (await runDiscoveryIfDue()) ?? null);
+      const staff = await step("discovery staff sources", () => DiscoverySources.process(actor, 10));
+      const newIds = [...((catalog as any)?.added || []).map((x: any) => x.id), ...((staff as any)?.added || [])];
+      const checked = newIds.length ? await step("candidate check", () => checkCandidates(newIds.slice(0, 10), "SYSTEM_DISCOVERY")) : null;
+      report.discovery = {
+        catalog: catalog ? { scanned: (catalog as any).scanned, matched: (catalog as any).matched, already_known: (catalog as any).already_known, inactive: (catalog as any).inactive, added: ((catalog as any).added || []).map((x: any) => x.domain) } : "not due (runs once a day)",
+        staff_sources: staff, checked: (checked as any)?.checked ?? 0,
+      };
+    } else report.discovery = "discovery is switched off (BACKLINK_DISCOVERY_ENABLED)";
+    const posting = await step("posting", () => this.runDay(c, s, actor));
+    report.posting = posting;
+    await step("records", () => this.sync(actor));
+    await step("site locks", () => SiteLocks.releaseFinished());
+    if (lastMonitorDay !== c.dayKey) {
+      lastMonitorDay = c.dayKey;
+      report.verification = await step("link checks", () => BacklinkMonitor.runDue(25, 24));
+    }
+    report.posters_after = await step("posters", () => PosterLibrary.stats());
+    report.today = dailyCounts(await queryAll<any>(`${ROWS_SQL} WHERE d.day_key = ?`, [c.dayKey]));
+    report.waiting_approval = (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM backlink_schedule_runs WHERE status = 'pending_approval'"))?.n || 0;
+    report.errors = errors;
+    await execute("UPDATE backlink_daily_reports SET status = ?, report_json = ?, finished_at = CURRENT_TIMESTAMP WHERE day_key = ?",
+      [errors.length ? "done_with_errors" : "done", JSON.stringify(report), c.dayKey]);
+    await logActivity("backlink_schedule", 1, "DAILY_JOB_FINISHED", actor, { day: c.dayKey, errors: errors.length });
+    return posting ?? { made: 0, note: `${c.dayKey}: daily job finished with errors: ${errors.join("; ")}` };
+  }
+
+  /**
+   * A person approves every scheduled ad that is waiting, in one click (the
+   * admin panel shows each ad and poster first). This is staff approval, not
+   * auto-approval: it only runs when someone presses the button.
+   */
+  static async approvePending(actor: string, ids?: number[]) {
+    if (!/^staff#/.test(actor)) throw new BacklinkError("Only staff can approve ads.", 403);
+    const rows = await queryAll<{ content_id: number }>(`SELECT r.content_id FROM backlink_schedule_runs r JOIN backlink_content c ON c.id = r.content_id
+      WHERE r.status = 'pending_approval' AND c.status = 'PENDING_APPROVAL'`);
+    const wanted = ids?.length ? rows.filter((r) => ids.includes(r.content_id)) : rows;
+    for (const r of wanted) await BacklinkContent.approve(r.content_id, actor);
+    await this.sync(actor);
+    return { approved: wanted.length };
+  }
+
+  static async reports(limit = 14) {
+    return (await queryAll<any>("SELECT * FROM backlink_daily_reports ORDER BY day_key DESC LIMIT ?", [limit]))
+      .map((r) => ({ ...r, report: r.report_json ? JSON.parse(r.report_json) : null, report_json: undefined }));
   }
 
   private static async runDay(c: ReturnType<typeof colombo>, s: ScheduleSettings, actor: string) {
@@ -216,7 +308,7 @@ export class BacklinkSchedule {
     if (rows.filter((r) => slotFinished(r.status, hasEligibleSites)).length >= s.daily_posters) {
       return { made: 0, note: `${c.dayKey}: all ${s.daily_posters} posters are made.` };
     }
-    let made = 0, assigned = 0, queued = false;
+    let made = 0, assigned = 0, queued = false, reused = 0, rendered = 0;
     for (let slot = 1; slot <= s.daily_posters; slot++) {
       let row = rows.find((r) => r.slot === slot);
       if (row && slotFinished(row.status, hasEligibleSites)) continue;
@@ -227,15 +319,25 @@ export class BacklinkSchedule {
       const out = await this.fillSlot(row, c, s, actor);
       if ((out.status === "assigned" || out.status === "no_site") && row.status !== "no_site") made++;
       if (out.status === "assigned") assigned++;
+      if (out.reused) reused++;
+      if (out.rendered) rendered++;
       if (out.queued) queued = true;
     }
     if (queued) await this.sync(actor);
     const left = (await this.eligible(c.dayKey, s)).length;
-    return this.finish(`${c.dayKey}: ${made} poster(s) made, ${assigned} given to a website (one each); ${left} eligible website(s) left.`, made);
+    const note = assigned
+      ? `${c.dayKey}: ${assigned} ad(s) prepared, one website each (${reused} saved poster(s) reused, ${rendered} new); ${left} eligible website(s) left.`
+      : `${c.dayKey}: no eligible website, so no poster was made; ${left} eligible website(s) left.`;
+    return { ...(await this.finish(note, made)), assigned, reused, rendered };
   }
 
-  /** Fill one slot: unique design, next eligible website, poster, content, run. Restart-safe. */
-  private static async fillSlot(row: any, c: ReturnType<typeof colombo>, s: ScheduleSettings, actor: string): Promise<{ status: string; queued?: boolean }> {
+  /**
+   * Fill one slot: next eligible website, a poster for it (saved poster first,
+   * new unique design only if none fits), content and run. Restart-safe. With
+   * no eligible website, no poster is made and the slot is recorded as
+   * "no website" so it is tried again when a website becomes available.
+   */
+  private static async fillSlot(row: any, c: ReturnType<typeof colombo>, s: ScheduleSettings, actor: string): Promise<{ status: string; queued?: boolean; reused?: boolean; rendered?: boolean }> {
     const set = (fields: Record<string, unknown>) => {
       const cols = Object.keys(fields);
       return execute(`UPDATE backlink_daily_posters SET ${cols.map((k) => `${k} = ?`).join(", ")}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [...Object.values(fields), row.id]);
@@ -245,73 +347,73 @@ export class BacklinkSchedule {
       const made = row.content_id
         ? { id: row.content_id }
         : await queryOne<{ id: number }>("SELECT id FROM backlink_content WHERE site_id = ? AND poster_path = ? ORDER BY id DESC LIMIT 1", [row.site_id, row.poster_path]);
-      if (made) return this.assign(row, row.site_id, made.id, c, s, actor);
+      if (made) {
+        if (row.poster_id) await PosterLibrary.recordUse(row.poster_id, row.site_id, made.id);
+        return this.assign(row, row.site_id, made.id, c, s, actor);
+      }
     }
 
-    // A design never used before (this row may already hold one from an interrupted pass).
-    let design = row.design_key ? parseDesignKey(row.design_key) : null;
-    if (!design) {
-      const used = new Set((await queryAll<{ design_key: string }>("SELECT design_key FROM backlink_daily_posters WHERE design_key IS NOT NULL")).map((r) => r.design_key));
-      design = allDesigns().find((d) => !used.has(`h${d.h}-s${d.s}-p${d.p}`)) || null;
-      if (!design) {
-        await set({ status: "no_design", detail: `All ${AD_POSTER_DESIGN_COUNT} poster designs have been used; add designs to make more unique posters.` });
-        return { status: "no_design" };
-      }
-      await set({ design_key: `h${design.h}-s${design.s}-p${design.p}` });
+    const sites = await this.eligible(c.dayKey, s, row.id);
+    if (!sites.length) {
+      await set({ status: "no_site", detail: "No eligible website today; no poster was made. Saved posters stay in the library for the next website." });
+      if (row.status !== "no_site") await logActivity("backlink_schedule", row.id, "DAILY_POSTER_NO_SITE", actor, { day: c.dayKey, slot: row.slot });
+      return { status: "no_site" };
     }
     const activeTenders = (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM tenders WHERE closing_at > ?", [sqlNow()]).catch(() => null))?.n || 0;
-    const unassigned = row.status === "no_site" && row.poster_path && row.image_hash && fs.existsSync(row.poster_path)
-      ? { file: row.poster_path as string, hash: row.image_hash as string }
-      : null;
 
-    for (const site of await this.eligible(c.dayKey, s, row.id)) {
-      let file: string | null = null;
+    for (const site of sites) {
+      let rendered: string | null = null;
       let contentId: number;
+      let poster: { id: number; poster_path: string };
+      let reused = false;
       try {
         if (site.automation_policy === "browser_permitted") {
           const form: FormConfig | null = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
           if (!form?.no_login && !form?.creates_account) {
             const account = await BacklinkAccounts.ensure(site.id, actor);
-            if (account.status !== "signed_in") {
-              throw new BacklinkError(`Account preparation stopped: ${account.status}.`);
-            }
+            if (account.status !== "signed_in") throw new BacklinkError(`Account preparation stopped: ${account.status}.`);
           }
         }
         const rules: ContentRules = site.content_rules_json ? JSON.parse(site.content_rules_json) : {};
         const format: AdPosterFormat = rules.poster_format && rules.poster_format in AD_POSTER_FORMATS ? rules.poster_format : "portrait";
-        const poster = unassigned && format === "portrait"
-          ? unassigned
-          : await saveAdPosterWithHash(`daily-${c.dayKey}-${row.slot}-site-${site.id}`, { design, format, activeTenders });
-        file = poster.file;
-        await set({ site_id: site.id, poster_path: poster.file, image_hash: poster.hash, status: "generating", detail: null });
-        row = { ...row, site_id: site.id, poster_path: poster.file };
-        const post = await BacklinkContent.generate(site.id, { kind: "company_profile", posterPath: poster.file }, actor);
+        const usedToday = (await queryAll<{ poster_id: number }>("SELECT poster_id FROM backlink_daily_posters WHERE day_key = ? AND id != ? AND poster_id IS NOT NULL", [c.dayKey, row.id])).map((r) => r.poster_id);
+        const saved = await PosterLibrary.pickFor(site.id, format, usedToday);
+        if (saved) {
+          poster = saved; reused = true;
+        } else {
+          // No saved poster fits this website: render one new design, never used before.
+          const used = new Set((await queryAll<{ design_key: string }>(
+            "SELECT design_key FROM backlink_daily_posters WHERE design_key IS NOT NULL UNION SELECT design_key FROM backlink_posters WHERE design_key IS NOT NULL")).map((r) => r.design_key));
+          const design = allDesigns().find((d) => !used.has(`h${d.h}-s${d.s}-p${d.p}`)) || null;
+          if (!design) {
+            await set({ status: "no_design", detail: `All ${AD_POSTER_DESIGN_COUNT} poster designs have been used and no saved poster fits ${site.domain}.` });
+            return { status: "no_design" };
+          }
+          const key = `h${design.h}-s${design.s}-p${design.p}`;
+          const out = await saveAdPosterWithHash(`poster-${key}-${format}`, { design, format, activeTenders });
+          rendered = out.file;
+          poster = await PosterLibrary.register({ file: out.file, hash: out.hash, design_key: key, format, source: "daily" });
+          await set({ design_key: key, image_hash: out.hash });
+        }
+        await set({ site_id: site.id, poster_id: poster.id, poster_path: poster.poster_path, status: "generating", detail: null });
+        row = { ...row, site_id: site.id, poster_path: poster.poster_path, poster_id: poster.id };
+        const post = await BacklinkContent.generate(site.id, { kind: "company_profile", posterPath: poster.poster_path }, actor);
         contentId = post.id;
+        await PosterLibrary.recordUse(poster.id, site.id, contentId);
       } catch (e) {
         const msg = (e as Error).message.split("\n")[0].slice(0, 300);
         await execute("INSERT INTO backlink_schedule_runs (week_key, site_id, status, detail) VALUES (?, ?, 'failed', ?)", [c.weekKey, site.id, msg]);
-        await set({ site_id: null, poster_path: unassigned?.file ?? null, image_hash: unassigned?.hash ?? null, status: unassigned ? "no_site" : "generating", detail: `${site.domain}: ${msg}` });
-        row = { ...row, site_id: null, poster_path: null };
-        if (file && file !== unassigned?.file) fs.rm(file, { force: true }, () => undefined);
-        // Try the next website for this poster.
-        continue;
+        await set({ site_id: null, poster_id: null, poster_path: null, status: "generating", detail: `${site.domain}: ${msg}` });
+        row = { ...row, site_id: null, poster_path: null, poster_id: null };
+        // A newly rendered poster stays in the library for the next website; nothing is deleted.
+        void rendered;
+        continue; // Try the next website for this slot.
       }
       const assignment = await this.assign(row, site.id, contentId, c, s, actor);
-      if (unassigned && file !== unassigned.file) fs.rm(unassigned.file, { force: true }, () => undefined);
-      return assignment;
+      return { ...assignment, reused, rendered: !reused };
     }
-
-    // No website left: the poster is still made (and counted), nothing is submitted.
-    if (unassigned) return { status: "no_site" };
-    try {
-      const poster = await saveAdPosterWithHash(`daily-${c.dayKey}-${row.slot}-unassigned`, { design, format: "portrait", activeTenders });
-      await set({ site_id: null, poster_path: poster.file, image_hash: poster.hash, status: "no_site", detail: "No eligible website was left for this poster; nothing was submitted." });
-      await logActivity("backlink_schedule", row.id, "DAILY_POSTER_NO_SITE", actor, { day: c.dayKey, slot: row.slot, design: row.design_key });
-      return { status: "no_site" };
-    } catch (e) {
-      await set({ status: "failed", detail: (e as Error).message.split("\n")[0].slice(0, 300) });
-      return { status: "failed" };
-    }
+    await set({ status: "no_site", detail: "Every eligible website failed to prepare; see the website runs. No ad was submitted." });
+    return { status: "no_site" };
   }
 
   /** Record the slot's content as a scheduled ad; queue it only if approved. */
@@ -321,6 +423,11 @@ export class BacklinkSchedule {
     if (!runId) {
       const post = await BacklinkContent.get(contentId);
       if (post.status === "PENDING_APPROVAL" && s.auto_approve) await BacklinkContent.approve(post.id, `auto:schedule (enabled by ${s.updated_by || "admin"})`);
+      // Owner-authorized policy approval (autonomous operation, 2.0.0); refusals are logged.
+      else if (post.status === "PENDING_APPROVAL") {
+        const { Autonomy } = await import("./autonomous.js");
+        await Autonomy.approveIfAllowed(post.id, await queryOne("SELECT * FROM backlink_sites WHERE id = ?", [siteId]));
+      }
       const fresh = await BacklinkContent.get(contentId);
       let status = "pending_approval";
       let pubId: number | null = null;
@@ -343,8 +450,14 @@ export class BacklinkSchedule {
     for (const w of waiting) {
       if (w.status === "REJECTED") { await execute("UPDATE backlink_schedule_runs SET status = 'rejected', detail = 'Rejected in review.' WHERE id = ?", [w.id]); continue; }
       if (w.status !== "APPROVED") continue;
-      const pub = await BacklinkWorker.queue(w.content_id, CONFIG.BACKLINK_MODE === "live" ? "live" : "test", actor);
-      await execute("UPDATE backlink_schedule_runs SET status = 'queued', publication_id = ?, detail = ? WHERE id = ?", [pub.id, `Queued (${CONFIG.BACKLINK_MODE} mode).`, w.id]);
+      try {
+        const pub = await BacklinkWorker.queue(w.content_id, CONFIG.BACKLINK_MODE === "live" ? "live" : "test", actor);
+        await execute("UPDATE backlink_schedule_runs SET status = 'queued', publication_id = ?, detail = ? WHERE id = ?", [pub.id, `Queued (${CONFIG.BACKLINK_MODE} mode).`, w.id]);
+      } catch (e) {
+        // Duplicate protection refused it (a listing is already pending or live there): record why, submit nothing.
+        if (!(e instanceof BacklinkError) || e.status !== 409) throw e;
+        await execute("UPDATE backlink_schedule_runs SET status = 'cancelled', detail = ? WHERE id = ?", [`Not submitted: ${e.message}`.slice(0, 300), w.id]);
+      }
     }
     await BacklinkWorker.runDue(5, actor, { scheduledOnly: true });
     const map: Record<string, string> = { QUEUED: "queued", RETRY: "queued", PUBLISHING: "queued", DRY_RUN: "dry_run", SUBMITTED_PENDING_REVIEW: "submitted", PUBLISHED: "published", NEEDS_HUMAN: "needs_human", NEEDS_REVIEW: "needs_review", FAILED: "failed", FAILED_VERIFICATION: "failed", CANCELLED: "cancelled" };

@@ -12,7 +12,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const FORMATS = ["directory", "profile", "launch"];
 const PRODUCTS = ["saas", "software", "web-apps", "websites"];
 const BLOCKED_REQUIREMENTS = ["badge", "engagement", "phone", "invitation", "revenueProof"];
-const MAX_ADDITIONS = 5;
+const MAX_ADDITIONS = Math.max(1, Math.min(25, Number(process.env.BACKLINK_DISCOVERY_MAX || 10)));
 
 type CatalogRow = {
   id?: string;
@@ -43,6 +43,38 @@ function publicUrl(value: unknown): string | null {
     return url.toString();
   } catch {
     return null;
+  }
+}
+
+/** GET with up to two retries on network errors and 5xx answers (temporary failures). */
+export async function fetchWithRetry(url: string, extra: Parameters<typeof httpOptions>[0] = {}, tries = 3) {
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await axios.get(url, httpOptions(extra));
+      if (res.status < 500 || i === tries - 1) return res;
+      last = new Error(`HTTP ${res.status}`);
+    } catch (e) { last = e; }
+    await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+  }
+  throw last instanceof Error ? last : new Error("request failed");
+}
+
+const PARKED = /(?:this domain (?:is|may be) for sale|buy this domain|domain (?:name )?is parked|parked (?:free|domain)|hugedomains|sedo(?:parking)?\.com|dan\.com\/buy|afternic)/i;
+
+/**
+ * Is the website up? A page that answers (2xx/3xx, or 401/403/429 from a
+ * security layer) and is not a parked or for-sale domain counts as active.
+ * 404, 410, 5xx, DNS and connection errors do not.
+ */
+export async function siteIsActive(url: string): Promise<{ active: boolean; reason: string }> {
+  try {
+    const res = await fetchWithRetry(url, { timeout: 15_000, maxRedirects: 5 }, 2);
+    if (res.status >= 500 || res.status === 404 || res.status === 410) return { active: false, reason: `HTTP ${res.status}` };
+    if (typeof res.data === "string" && PARKED.test(res.data.slice(0, 200_000))) return { active: false, reason: "parked or for-sale domain" };
+    return { active: true, reason: `HTTP ${res.status}` };
+  } catch (e) {
+    return { active: false, reason: e instanceof Error ? e.message.slice(0, 120) : "unreachable" };
   }
 }
 
@@ -89,7 +121,7 @@ async function importCandidates(actor: string, now: Date) {
 }
 
 async function importInto(runId: number, actor: string, now: Date) {
-  const response = await axios.get(CATALOG, httpOptions({ maxRedirects: 0, headers: { Accept: "application/json" } }))
+  const response = await fetchWithRetry(CATALOG, { maxRedirects: 0, headers: { Accept: "application/json" } })
     .catch(() => { throw new BacklinkError("The free-site catalog is unreachable.", 502); });
   if (response.status !== 200) throw new BacklinkError(`Free-site catalog returned HTTP ${response.status}.`, 502);
   let data;
@@ -103,11 +135,14 @@ async function importInto(runId: number, actor: string, now: Date) {
       || b.checked - a.checked || a.domain.localeCompare(b.domain));
   const known = new Set((await BacklinkRegistry.list()).map(site => site.domain));
   const added: { id: number; name: string; domain: string; url: string; evidence: string }[] = [];
-  let alreadyKnown = 0;
+  const excluded = new Set((await queryAll<{ domain: string }>("SELECT domain FROM backlink_excluded_domains")).map((r) => r.domain));
+  let alreadyKnown = 0, inactive = 0;
   for (const entry of candidates) {
     if (added.length >= MAX_ADDITIONS) break;
-    if (known.has(entry.domain)) { alreadyKnown++; continue; }
+    if (known.has(entry.domain) || excluded.has(entry.domain)) { alreadyKnown++; continue; }
     known.add(entry.domain);
+    const alive = await siteIsActive(entry.url);
+    if (!alive.active) { inactive++; continue; }
     try {
       const created = await BacklinkRegistry.create({
         name: entry.name, url: entry.url, category: `Startup ${entry.format}`, priority: "C",
@@ -122,10 +157,10 @@ async function importInto(runId: number, actor: string, now: Date) {
       if (!(error instanceof BacklinkError) || error.status !== 409) throw error;
     }
   }
-  const result = { run_id: runId, source: CATALOG, scanned: data.directories.length, matched: candidates.length, already_known: alreadyKnown, added };
+  const result = { run_id: runId, source: CATALOG, scanned: data.directories.length, matched: candidates.length, already_known: alreadyKnown, inactive, added };
   await execute("UPDATE backlink_discovery_runs SET status = 'done', scanned = ?, matched = ?, already_known = ?, added = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?",
     [result.scanned, result.matched, alreadyKnown, added.length, runId]);
-  await logActivity("backlink_discovery", 1, "FREE_SITES_DISCOVERED", actor, { scanned: result.scanned, matched: result.matched, added: added.length });
+  await logActivity("backlink_discovery", 1, "FREE_SITES_DISCOVERED", actor, { scanned: result.scanned, matched: result.matched, inactive, added: added.length });
   return result;
 }
 
@@ -217,10 +252,15 @@ async function checkOne(siteId: number, actor: string) {
     await BacklinkRegistry.update(siteId, { notes: `${line}\n${(site.notes || "").replace(/^Auto-check \d{4}-\d{2}-\d{2}:[^\n]*\n?/, "")}` }, actor, false);
   }
   await logActivity("backlink_sites", siteId, "FREE_SITE_CHECKED", actor, { verdict: outcome.verdict });
-  if (outcome.verdict === "blocked") {
+  // Paid-only sites are excluded for good (free plans only). Other blocked sites
+  // (security check, terms) stay recorded as manual-action sites, never deleted.
+  if (outcome.verdict === "blocked" && /only paid plans/i.test(outcome.reason)) {
     await BacklinkRegistry.exclude(siteId, outcome.reason, actor);
   }
 }
+
+/** True while a candidate check holds the engine browser. */
+export function discoveryBusy() { return !!checking; }
 
 /** Checks the given candidates, or every finder candidate not checked yet (up to 10). One check at a time. */
 export function checkCandidates(siteIds: number[] | undefined, actor: string) {
@@ -255,7 +295,7 @@ export async function discoveryStatus() {
     summary: { candidates: candidates.length, waiting_check: candidates.filter((c) => c.stage !== "checked").length,
       ready_to_map: count("ready_to_map"), needs_review: count("needs_review"), blocked: count("blocked"), automated: candidates.filter((c) => c.automated).length },
     rules: ["Live in the catalog and checked in the last 90 days", "Free plan only (no paid or free-with-conditions listings)", "No CAPTCHA, badge, phone, invitation or revenue proof",
-      "Accepts SaaS or web apps, any audience or B2B", "Global or Sri Lanka", "New domains only, 5 per run"],
+      "Accepts SaaS or web apps, any audience or B2B", "Global or Sri Lanka", "Website must answer and not be parked", `New domains only, ${MAX_ADDITIONS} per run`, "Staff source lists are checked the same way"],
     runs, candidates,
   };
 }

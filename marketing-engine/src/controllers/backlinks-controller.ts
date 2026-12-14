@@ -1,5 +1,7 @@
 import { BacklinkBulk } from "../services/backlinks/bulk.js";
 import { ChromiumVerification } from "../services/backlinks/chromium-verification.js";
+import { approveFirstLive, checkSavedSession, forgetSession, humanOverview, refreshHumanStatuses, setBlocked, setHumanStep, testFill } from "../services/backlinks/human-loop.js";
+import { reviewWorkflow } from "../services/backlinks/workflow-learning.js";
 import { PublicationIdentification } from "../services/backlinks/identification.js";
 import type { Request, Response } from "express";
 import { BacklinkError } from "../services/backlinks/common.js";
@@ -19,11 +21,15 @@ import fs from "fs";
 import path from "path";
 import { BacklinkSchedule } from "../services/backlinks/schedule.js";
 import { checkCandidates, discoverFreeSites, discoveryStatus } from "../services/backlinks/discovery.js";
-import { publishedRows, publishedXlsx } from "../services/backlinks/export.js";
+import { publishedRows, publishedXlsx, liveLinkRows, posterAdRows, campaignXlsx } from "../services/backlinks/export.js";
+import { Autonomy } from "../services/backlinks/autonomous.js";
 import { connectorReveal, connectorStatus } from "../services/backlinks/connector.js";
 import { inspectForm, readSitePage } from "../services/backlinks/form-inspect.js";
 import { queryOne } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
+import { backlinkOverview } from "../services/backlinks/overview.js";
+import { PosterLibrary } from "../services/backlinks/posters.js";
+import { DiscoverySources } from "../services/backlinks/sources.js";
 
 const who = (req: Request) => `staff#${String(req.header("x-marketing-actor") || "unknown").replace(/[^0-9a-zA-Z_@.-]/g, "").slice(0, 60)}`;
 const id = (req: Request, name = "id") => {
@@ -42,7 +48,48 @@ const run = async (res: Response, task: () => Promise<unknown>) => {
   }
 };
 
+/** Switching autonomy on, its settings and resuming after a stop are the owner's: never the Claude connector or the engine itself. */
+const ownerOnly = (req: Request) => {
+  const actor = who(req);
+  if (/mcp|claude|connector|autonomy|policy/i.test(actor)) throw new BacklinkError("Only the owner can change autonomous operation, in the admin panel.", 403);
+  return actor;
+};
+
 export class BacklinksController {
+  static autonomy(_req: Request, res: Response) { return run(res, () => Autonomy.dashboard()); }
+  static autonomyAuthorize(req: Request, res: Response) { return run(res, () => Autonomy.authorize(String(req.body?.confirm || ""), ownerOnly(req))); }
+  static autonomyDisable(req: Request, res: Response) { return run(res, () => Autonomy.disable(who(req))); }
+  static autonomySettings(req: Request, res: Response) { return run(res, () => Autonomy.updateSettings(req.body || {}, ownerOnly(req))); }
+  static autonomyStop(req: Request, res: Response) { return run(res, () => Autonomy.stop(String(req.body?.reason || ""), who(req))); }
+  static autonomyResume(req: Request, res: Response) { return run(res, () => Autonomy.resume(ownerOnly(req))); }
+  static autonomyRun(req: Request, res: Response) { return run(res, () => Autonomy.cycle(who(req), true)); }
+  static autonomyReview(req: Request, res: Response) { return run(res, () => Autonomy.review(Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : undefined)); }
+  static autonomyConfigure(req: Request, res: Response) { return run(res, () => Autonomy.configure(id(req), who(req))); }
+  static backups(_req: Request, res: Response) { return run(res, () => Autonomy.backups()); }
+  static backupNow(_req: Request, res: Response) { return run(res, () => Autonomy.backupNow("manual")); }
+  static excludeSite(req: Request, res: Response) {
+    return run(res, async () => {
+      const reason = String(req.body?.reason || "").trim();
+      if (reason.length < 3) throw new BacklinkError("Give the reason for excluding the website.");
+      await BacklinkRegistry.exclude(id(req), reason, who(req));
+      return publicSite(await BacklinkRegistry.get(id(req)));
+    });
+  }
+  static reactivateSite(req: Request, res: Response) { return run(res, async () => publicSite(await BacklinkRegistry.reactivate(id(req), who(req)))); }
+  static sheetPosterAds(_req: Request, res: Response) { return run(res, () => posterAdRows()); }
+  static sheetLiveLinks(_req: Request, res: Response) { return run(res, () => liveLinkRows()); }
+  static async sheetExport(req: Request, res: Response) {
+    try {
+      const list = req.params.list === "live-links" ? "live-links" : "poster-ads";
+      const { file } = await campaignXlsx(list);
+      res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("content-disposition", `attachment; filename="tenderhub-${list}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.setHeader("cache-control", "no-store");
+      res.end(file);
+    } catch {
+      res.status(500).json({ success: false, error: "Export could not be made." });
+    }
+  }
   static bulkStart(req: Request,res: Response){return run(res,()=>BacklinkBulk.start(Number(req.body?.count ?? 54),req.body?.approve_content===true,who(req),Array.isArray(req.body?.site_ids)?req.body.site_ids.map(Number):undefined,req.body?.action==='check_only'));}
   static bulkStatus(_req: Request,res: Response){return run(res,()=>BacklinkBulk.status());}
   static bulkTargets(_req: Request,res: Response){return run(res,()=>BacklinkBulk.targets());}
@@ -53,6 +100,19 @@ export class BacklinksController {
   static chromiumInput(req: Request, res: Response) { return run(res, () => ChromiumVerification.input(String(req.params.sessionId),req.body || {})); }
   static chromiumComplete(req: Request, res: Response) { return run(res, () => ChromiumVerification.complete(String(req.params.sessionId),who(req))); }
   static chromiumClose(req: Request, res: Response) { return run(res, () => ChromiumVerification.close(String(req.params.sessionId))); }
+
+  // Human-in-the-loop onboarding
+  static humanOverview(_req: Request, res: Response) { return run(res, () => humanOverview()); }
+  static humanQueueStart(req: Request, res: Response) { return run(res, () => ChromiumVerification.startQueue(Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : [], who(req))); }
+  static humanQueueStop(_req: Request, res: Response) { return run(res, async () => ChromiumVerification.stopQueue()); }
+  static humanStep(req: Request, res: Response) { return run(res, () => setHumanStep(id(req), req.body?.kind ? String(req.body.kind) : null, String(req.body?.note || ""), who(req))); }
+  static humanStatuses(_req: Request, res: Response) { return run(res, () => refreshHumanStatuses()); }
+  static humanStatus(req: Request, res: Response) { return run(res, () => setBlocked(id(req), req.body?.status === "BLOCKED", String(req.body?.note || ""), who(req))); }
+  static sessionCheck(req: Request, res: Response) { return run(res, () => checkSavedSession(id(req))); }
+  static sessionForget(req: Request, res: Response) { return run(res, () => forgetSession(id(req), who(req))); }
+  static workflowReview(req: Request, res: Response) { return run(res, () => reviewWorkflow(id(req), who(req))); }
+  static approveFirstLive(req: Request, res: Response) { return run(res, () => approveFirstLive(id(req), who(req))); }
+  static testFill(req: Request, res: Response) { return run(res, () => testFill(id(req), who(req))); }
   static async chromiumFrame(req: Request, res: Response) {
     try { const data=await ChromiumVerification.frame(String(req.params.sessionId)); res.setHeader('Cache-Control','no-store');res.type('image/jpeg').send(data); }
     catch(error) { res.status(error instanceof BacklinkError ? error.status : 500).json({success:false,error:error instanceof BacklinkError ? error.message : 'Browser frame unavailable.'}); }
@@ -215,6 +275,35 @@ export class BacklinksController {
   // Weekly ad schedule
   static schedule(_req: Request, res: Response) { return run(res, () => BacklinkSchedule.status()); }
   static setSchedule(req: Request, res: Response) { return run(res, () => BacklinkSchedule.update(req.body || {}, who(req))); }
+  static overview(_req: Request, res: Response) { return run(res, () => backlinkOverview()); }
+  static reports(_req: Request, res: Response) { return run(res, () => BacklinkSchedule.reports(30)); }
+  static posterLibrary(_req: Request, res: Response) { return run(res, async () => ({ stats: await PosterLibrary.stats(), posters: await PosterLibrary.list(300) })); }
+  static async libraryPosterImage(req: Request, res: Response) {
+    try {
+      const row = await queryOne<{ poster_path: string }>("SELECT poster_path FROM backlink_posters WHERE id = ?", [id(req)]);
+      const file = row?.poster_path ? path.resolve(row.poster_path) : "";
+      const root = path.resolve(CONFIG.POSTERS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "Poster file not found." });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "private, max-age=3600"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Poster could not be read." });
+    }
+  }
+  static discoverySources(_req: Request, res: Response) { return run(res, () => DiscoverySources.list(300)); }
+  static addDiscoverySources(req: Request, res: Response) {
+    return run(res, () => {
+      const raw = req.body?.urls;
+      const urls = Array.isArray(raw) ? raw.map(String) : String(raw || "").split(/[\s,]+/).filter(Boolean);
+      return DiscoverySources.add({ urls, kind: req.body?.kind, region: req.body?.region, label: req.body?.label }, who(req));
+    });
+  }
+  static approvePending(req: Request, res: Response) {
+    return run(res, async () => {
+      const ids = Array.isArray(req.body?.content_ids) ? req.body.content_ids.map(Number).filter((n: number) => Number.isSafeInteger(n) && n > 0) : undefined;
+      return { ...(await BacklinkSchedule.approvePending(who(req), ids)), status: await BacklinkSchedule.status() };
+    });
+  }
   static runSchedule(req: Request, res: Response) { return run(res, async () => ({ ...(await BacklinkSchedule.tick(who(req), true)), status: await BacklinkSchedule.status() })); }
   static content(req: Request, res: Response) { return run(res, () => BacklinkContent.list({ siteId: Number(req.query.site_id) || undefined, status: typeof req.query.status === "string" ? req.query.status : undefined })); }
   static generate(req: Request, res: Response) {

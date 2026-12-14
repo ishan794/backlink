@@ -22,7 +22,7 @@ export async function publishedRows(scope: "live" | "all" = "live"): Promise<Pub
   return rows
     .map((r) => ({
       publication_id: r.publication_id, site_name: r.site_name, domain: r.domain, listing_url: r.listing_url || null,
-      verified: r.link_status === "LIVE" ? "Yes - TenderHub link found on the public page" : r.link_status ? `No (${r.link_status})` : "Not checked",
+      verified: r.link_status === "LIVE" ? "Yes - TenderHub link found on the public page" : r.link_status === "MENTION" ? "Text mention - TenderHub named on the page, no clickable link" : r.link_status ? `No (${r.link_status})` : "Not checked",
       status: r.status, last_checked: r.last_checked_at || null, submitted: r.submitted || null, post_title: r.post_title || null,
     }))
     .filter((r) => scope === "all" || r.listing_url);
@@ -87,4 +87,57 @@ export async function publishedXlsx(scope: "live" | "all") {
   const header = ["No", "Site name", "Website", "Published poster / listing link", "TenderHub link verified", "Publication status", "Last checked (UTC)", "Submitted (UTC)", "Post title", "Publication #"];
   const body = rows.map((r, i) => [i + 1, r.site_name, `https://${r.domain}`, r.listing_url, r.verified, r.status, r.last_checked, r.submitted, r.post_title, r.publication_id]);
   return { rows: rows.length, file: toXlsx(scope === "live" ? "Published links" : "All submissions", header, body, [5, 26, 26, 52, 34, 26, 20, 20, 48, 13]) };
+}
+
+// ---- the two campaign lists, kept by the engine (2.0.0) -------------------
+// "Live links": every tracked page that shows TenderHub (link or text).
+// "Poster ads": one row per website the campaign used, with its current state.
+
+export async function liveLinkRows() {
+  const rows = await queryAll<any>(`SELECT l.id, s.name AS site_name, s.domain, l.page_url, l.status, l.classification, l.rel, l.first_seen_at, l.last_checked_at
+    FROM backlink_links l JOIN backlink_sites s ON s.id = l.site_id WHERE l.status IN ('LIVE','MENTION','UNVERIFIABLE') ORDER BY s.name`);
+  return rows.map((r) => ({
+    site_name: r.site_name, domain: r.domain, listing_url: r.page_url,
+    link_type: r.status === "MENTION" ? "text mention" : r.status === "UNVERIFIABLE" ? "not checkable (site blocks checks)" : r.classification === "redirect" ? "link via redirect" : r.classification || (/nofollow/.test(r.rel || "") ? "nofollow" : "dofollow"),
+    status: r.status, first_seen: r.first_seen_at, last_checked: r.last_checked_at,
+  }));
+}
+
+export async function posterAdRows() {
+  const sites = await queryAll<any>(`SELECT s.id, s.name, s.domain, s.notes, s.automation_policy, s.excluded_at, s.human_status,
+      (SELECT status FROM backlink_publications p WHERE p.site_id = s.id AND p.mode = 'live' ORDER BY p.id DESC LIMIT 1) AS pub_status,
+      (SELECT COALESCE(NULLIF(live_url,''), NULL) FROM backlink_publications p WHERE p.site_id = s.id AND p.mode = 'live' AND live_url IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS pub_url,
+      (SELECT status FROM backlink_links l WHERE l.site_id = s.id ORDER BY (status IN ('LIVE','MENTION')) DESC, l.id DESC LIMIT 1) AS link_status,
+      (SELECT page_url FROM backlink_links l WHERE l.site_id = s.id ORDER BY (status IN ('LIVE','MENTION')) DESC, l.id DESC LIMIT 1) AS link_url
+    FROM backlink_sites s WHERE EXISTS (SELECT 1 FROM backlink_publications p WHERE p.site_id = s.id AND p.mode = 'live')
+      OR EXISTS (SELECT 1 FROM backlink_links l WHERE l.site_id = s.id)
+      OR s.notes LIKE '%SUBMITTED%' OR s.notes LIKE '%PENDING%' OR s.notes LIKE '%LIVE%'
+    ORDER BY s.name`);
+  const state = (s: any) => {
+    if (["LIVE", "MENTION"].includes(s.link_status) || s.pub_status === "PUBLISHED") return "Live";
+    if (["SUBMITTED_PENDING_REVIEW", "QUEUED", "PUBLISHING", "NEEDS_REVIEW", "AWAITING_MANUAL"].includes(s.pub_status)) return "Pending review";
+    if (s.link_status === "EXPIRED") return "Expired";
+    if (s.link_status === "LOST") return "Link lost";
+    if (["REJECTED"].includes(s.pub_status) || /REJECTED/.test(s.notes || "")) return "Rejected";
+    if (/^[^\n]*(PENDING|SUBMITTED)/i.test(s.notes || "")) return "Pending review";
+    if (["FAILED", "FAILED_VERIFICATION"].includes(s.pub_status)) return "Failed";
+    if (["NEEDS_HUMAN"].includes(s.pub_status) || s.human_status === "NEEDS_HUMAN") return "Needs a person";
+    return s.link_status ? `Checked (${s.link_status.toLowerCase()})` : "Recorded";
+  };
+  return sites.map((s) => ({
+    site_name: s.name, domain: s.domain, state: state(s), listing_url: s.link_url || s.pub_url || null,
+    posted_by: s.automation_policy && s.automation_policy !== "manual" ? "engine" : "by hand / manual site",
+    excluded: s.excluded_at ? "yes" : "", note: String(s.notes || "").split("\n")[0].slice(0, 200),
+  }));
+}
+
+export async function campaignXlsx(list: "poster-ads" | "live-links") {
+  if (list === "live-links") {
+    const rows = await liveLinkRows();
+    return { rows: rows.length, file: toXlsx("Live links", ["No", "Site", "Website", "Listing page", "Link type", "Status", "First seen (UTC)", "Last checked (UTC)"],
+      rows.map((r, i) => [i + 1, r.site_name, `https://${r.domain}`, r.listing_url, r.link_type, r.status, r.first_seen, r.last_checked]), [5, 26, 26, 60, 26, 14, 20, 20]) };
+  }
+  const rows = await posterAdRows();
+  return { rows: rows.length, file: toXlsx("Poster ads", ["No", "Site", "Website", "State", "Listing page", "Posted by", "Excluded", "Latest note"],
+    rows.map((r, i) => [i + 1, r.site_name, `https://${r.domain}`, r.state, r.listing_url, r.posted_by, r.excluded, r.note]), [5, 26, 26, 16, 60, 20, 10, 70]) };
 }
