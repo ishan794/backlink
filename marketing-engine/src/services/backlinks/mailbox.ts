@@ -20,7 +20,9 @@ const GMAIL_HOST = "imap.gmail.com";
 const GMAIL_PORT = 993;
 const MAX_MESSAGES = 30;
 const MAX_PART_BYTES = 400_000;
-const VERIFY_WORDS = /verif|confirm|activat|validat|complete.{0,20}(registration|sign.?up)|registration/i;
+const VERIFY_WORDS = /verif|confirm|activat|validat|complete.{0,20}(registration|sign.?up)|registration|验证|驗證|确认|確認|激活|注册|註冊/i;
+// Chinese sites write "verification code" as 验证码 (simplified) or 驗證碼 (traditional).
+const CODE_WORDS = /\b(code|otp|one.?time)\b|验证码|驗證碼|校验码|动态码|動態碼/i;
 /** Words of an emailed sign-in ("magic") link. */
 const SIGNIN_WORDS = /sign.?in|log.?in|magic|auth|callback|token|session/i;
 const AVOID_WORDS = /unsubscribe|opt.?out|preferences|privacy|terms|logout|sign.?out|reset.{0,10}password|forgot|report|abuse|help|support|contact/i;
@@ -29,12 +31,25 @@ export interface MailboxRow { id: number; email: string; host: string; port: num
 
 export interface VerificationLink { url: string; score: number; text: string }
 
+/**
+ * An href as written in HTML mail: WordPress and others encode "&" as "&#038;" (or "&#38;", "&#x26;"),
+ * not only "&amp;". Left undecoded, "#038;key=..." becomes a URL fragment and the link loses its key.
+ */
+export function decodeHref(raw: string): string {
+  return raw
+    .replace(/&(?:amp|#0*38|#x0*26);/gi, "&")
+    .replace(/&#0*61;|&#x0*3d;/gi, "=")
+    .replace(/&#0*63;|&#x0*3f;/gi, "?")
+    .replace(/&#0*47;|&#x0*2f;/gi, "/")
+    .trim();
+}
+
 /** Links in a message that point at the site's own domain and look like a verification link. */
 export function extractVerificationLinks(body: string, siteDomains: string[], signIn = false): VerificationLink[] {
   const domains = siteDomains.filter(Boolean).map((d) => d.toLowerCase().replace(/^www\./, ""));
   const found = new Map<string, VerificationLink>();
   const consider = (raw: string, text: string) => {
-    const href = raw.replace(/&amp;/g, "&").trim();
+    const href = decodeHref(raw);
     let u: URL;
     try { u = new URL(href); } catch { return; }
     if (u.protocol !== "https:" && u.protocol !== "http:") return;
@@ -58,16 +73,50 @@ export function extractVerificationLinks(body: string, siteDomains: string[], si
  * Cognito send codes from their own domain (verificationemail.com), so the site is recognised by
  * the sender's domain or its name in the message, never by a guess.
  */
+/** Every link on the site's own domain (for a configured link pattern, e.g. a password-setup link). */
+export function extractSiteLinks(body: string, siteDomains: string[]): VerificationLink[] {
+  const domains = siteDomains.filter(Boolean).map((d) => d.toLowerCase().replace(/^www\./, ""));
+  const out = new Map<string, VerificationLink>();
+  const add = (raw: string, text: string) => {
+    try {
+      const u = new URL(decodeHref(raw));
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      if (!/^https?:$/.test(u.protocol) || !domains.some((d) => host === d || host.endsWith(`.${d}`))) return;
+      if (!out.has(u.href)) out.set(u.href, { url: u.href, score: 1, text: text.replace(/\s+/g, " ").trim().slice(0, 80) });
+    } catch { /* not a URL */ }
+  };
+  for (const m of body.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) add(m[1], m[2].replace(/<[^>]+>/g, " "));
+  for (const m of body.replace(/<[^>]+>/g, " ").matchAll(/https?:\/\/[^\s"'<>)\]]+/gi)) add(m[0], "");
+  return [...out.values()];
+}
+
+/** example.co for tools.example.co; example.com.lk for x.example.com.lk. Empty when too short to be specific. */
+export function registrableDomain(host: string): string {
+  const parts = host.toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
+  if (parts.length < 2) return "";
+  const generic = ["com", "co", "org", "net", "gov", "edu", "ac", "ltd", "plc", "sch"];
+  const take = parts.length >= 3 && generic.includes(parts[parts.length - 2]) ? 3 : 2;
+  const base = parts.slice(-take);
+  return base[0].length >= 3 ? base.join(".") : "";
+}
+
 export function extractVerificationCode(subject: string, body: string, from: string, siteDomains: string[]): string | null {
   const text = body.replace(/<(style|script)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ");
   const hosts = siteDomains.filter(Boolean).map((d) => d.toLowerCase().replace(/^www\./, ""));
   const names = hosts.map((h) => h.split(".").slice(-2)[0]).filter((n) => n && n.length >= 4);
   const sender = from.toLowerCase().split("@")[1] || "";
   const hay = `${subject} ${text}`.toLowerCase();
-  const namesSite = hosts.some((h) => sender === h || sender.endsWith(`.${h}`)) || names.some((n) => hay.includes(n));
-  if (!namesSite || !/\b(code|otp|one.?time)\b/i.test(hay) || !VERIFY_WORDS.test(hay)) return null;
-  const m = `${subject} ${text}`.match(/(?:code|otp)\D{0,60}?\b(\d{6})\b/i) || `${subject} ${text}`.match(/(?:code|otp)\D{0,60}?\b(\d{4,8})\b/i);
-  return m ? m[1] : null;
+  // A site on a subdomain (tools.example.co) often mails from its main domain (example.co).
+  const senderBase = registrableDomain(sender);
+  const namesSite = hosts.some((h) => sender === h || sender.endsWith(`.${h}`) || (!!senderBase && registrableDomain(h) === senderBase))
+    || names.some((n) => hay.includes(n));
+  if (!namesSite || !CODE_WORDS.test(hay) || !VERIFY_WORDS.test(hay)) return null;
+  const m = `${subject} ${text}`.match(/(?:code|otp|验证码|驗證碼)\D{0,60}?\b(\d{6})\b/i) || `${subject} ${text}`.match(/(?:code|otp|验证码|驗證碼)\D{0,60}?\b(\d{4,8})\b/i);
+  if (m) return m[1];
+  // "Enter this code to verify your email and finish creating your account. 123456": the code sits
+  // further from the word "code". Accept it only when the email has exactly one standalone 6-digit number.
+  const six = new Set([...`${subject} ${text}`.replace(/https?:\/\/\S+/g, " ").matchAll(/(?<![\d.,:/+#-])\b(\d{6})\b(?![\d.,:/-])/g)].map((x) => x[1]));
+  return six.size === 1 ? [...six][0] : null;
 }
 
 /** register_config.verify_code: the site's own page where an emailed code is entered. */
@@ -76,6 +125,17 @@ export function verifyCodeConfig(site: { register_config_json?: string | null })
   try {
     const v = site.register_config_json ? JSON.parse(site.register_config_json).verify_code : null;
     return v && typeof v.url === "string" && /^https:\/\//.test(v.url) && v.code_selector && v.submit_selector ? v : null;
+  } catch { return null; }
+}
+
+/** register_config.password_link: the site emails a link to set the password (no password field at sign-up). */
+export interface PasswordLinkConfig { link_pattern: string; password_selector: string; confirm_selector?: string; submit_selector: string; success_selector?: string }
+export function passwordLinkConfig(site: { register_config_json?: string | null }): PasswordLinkConfig | null {
+  try {
+    const v = site.register_config_json ? JSON.parse(site.register_config_json).password_link : null;
+    if (!v || typeof v.link_pattern !== "string" || !v.password_selector || !v.submit_selector) return null;
+    new RegExp(v.link_pattern, "i");
+    return v;
   } catch { return null; }
 }
 
@@ -174,7 +234,7 @@ export class BacklinkMailbox {
    * Find the newest verification email for this site that arrived after
    * `since`. Read-only: nothing is opened or marked.
    */
-  static async findVerification(siteId: number, since: Date, signIn = false, allowCode = false) {
+  static async findVerification(siteId: number, since: Date, signIn = false, allowCode = false, linkPattern?: RegExp) {
     const site = await BacklinkRegistry.get(siteId);
     const box = await this.forSite(siteId);
     if (!box) return { found: false as const, reason: "No connected Gmail mailbox matches this site's account email." };
@@ -200,7 +260,7 @@ export class BacklinkMailbox {
             for (const p of textParts(msg.bodyStructure)) {
               const dl = await client.download(String(uid), p.part, { uid: true });
               const body = await streamText(dl.content);
-              const links = extractVerificationLinks(body, domains, signIn);
+              const links = linkPattern ? extractSiteLinks(body, domains).filter((l) => linkPattern.test(l.url)) : extractVerificationLinks(body, domains, signIn);
               if (links.length) {
                 await this.mark(box.row, true, null);
                 return { found: true as const, url: links[0].url, code: null as string | null, ...meta };
@@ -242,7 +302,8 @@ export class BacklinkMailbox {
     if (!["pending_verification", "registration_unclear"].includes(site.account_status)) {
       throw new BacklinkError(`This site is not waiting for email verification (account status: ${site.account_status}).`, 409);
     }
-    const found = await this.findVerification(siteId, await this.registeredSince(siteId));
+    const pl = passwordLinkConfig(site);
+    const found = await this.findVerification(siteId, await this.registeredSince(siteId), false, false, pl ? new RegExp(pl.link_pattern, "i") : undefined);
     if (!found.found) return { site_id: siteId, status: "waiting", detail: found.reason };
     const summary = { subject: found.subject, from: found.from, received: found.received, link: found.code ? "(emailed code)" : maskLink(found.url) };
     if (isTestMode()) {
@@ -257,7 +318,33 @@ export class BacklinkMailbox {
       const context = await newSiteContext(browser, siteId);
       const page = await context.newPage();
       const vc = found.code ? verifyCodeConfig(site) : null;
-      if (found.code && vc) {
+      if (pl && found.url) {
+        // Password-setup link: set the site's vault password on the site's own page (never shown or logged).
+        const secret = await BacklinkCredentials.resolve(siteId);
+        const res = await page.goto(found.url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
+        await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+        let check = await pageChallenge(page);
+        const pw = page.locator(`${pl.password_selector} >> visible=true`).first();
+        if (check.challenge !== "none") { status = "needs_human"; challenge = check.challenge; detail = `${check.reason} Set the password by hand.`; }
+        else if (res && res.status() >= 400) { status = "failed"; detail = `The password page returned HTTP ${res.status()}.`; }
+        else if (!secret?.password) { status = "error"; detail = "The site's credential has no password to set."; }
+        else if (!await pw.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false)) {
+          const body = (await page.innerText("body").catch(() => "")).slice(0, 3000);
+          status = "failed"; detail = /expired|invalid|no longer valid/i.test(body) ? "The site says the password link is invalid or expired. Request a new one." : `Password field ${pl.password_selector} not found. Fix register_config.password_link.`;
+        } else {
+          await pw.fill(secret.password);
+          if (pl.confirm_selector) await page.locator(`${pl.confirm_selector} >> visible=true`).first().fill(secret.password).catch(() => undefined);
+          await page.locator(`${pl.submit_selector} >> visible=true`).first().click({ timeout: 10_000 });
+          await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => undefined);
+          await page.waitForTimeout(2_000);
+          check = await pageChallenge(page);
+          const text = (await page.innerText("body").catch(() => "")).slice(0, 5000);
+          if (check.challenge !== "none") { status = "needs_human"; challenge = check.challenge; detail = `After setting the password: ${check.reason}`; }
+          else if (/(too weak|too short|at least \d+|must contain|do not match|invalid|expired)/i.test(text) && await pw.isVisible().catch(() => false)) { status = "failed"; detail = "The site did not accept the new password (rules or expired link)."; }
+          else if ((pl.success_selector && await page.locator(pl.success_selector).first().isVisible().catch(() => false)) || !await pw.isVisible().catch(() => false)) { status = "verified"; detail = "Password set from the emailed link."; }
+          else { status = "unclear"; detail = "Password entered; the page did not confirm it. Trying to sign in."; }
+        }
+      } else if (found.code && vc) {
         // Emailed code: enter it on the site's own verification page (never echoed anywhere).
         const secret = await BacklinkCredentials.resolve(siteId);
         const email = (secret?.extra as any)?.email || (secret?.username?.includes("@") ? secret.username : "");

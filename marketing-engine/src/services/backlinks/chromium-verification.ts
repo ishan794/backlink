@@ -1,5 +1,6 @@
 import { identifyVerification } from "./verification-identification.js";
-﻿import type { Browser, BrowserContext, Page } from 'playwright-core';
+import { observeStep, saveWorkflow, type WorkflowStep } from "./workflow-learning.js";
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { randomUUID } from 'crypto';
 import { BacklinkBrowser, launchBrowser, newSiteContext, pageChallenge, storeState } from './browser.js';
 import { BacklinkRegistry } from './registry.js';
@@ -8,12 +9,49 @@ import { classifyResponse } from './probe.js';
 import { BacklinkError, logActivity, sqlNow } from './common.js';
 import { execute, queryAll, queryOne } from '../../db/database.js';
 
-type Session = { id: string; siteId: number; browser: Browser; context: BrowserContext; page: Page; expires: number; http: number; busy: boolean; timer: NodeJS.Timeout };
+type Session = { id: string; siteId: number; browser: Browser; context: BrowserContext; page: Page; expires: number; http: number; busy: boolean; timer: NodeJS.Timeout;
+  actor: string; steps: WorkflowStep[]; dirty: boolean; persisted: boolean };
 /** Authenticated human verification console on the same VPS/IP as publishing. */
 export class ChromiumVerification {
   private static sessions = new Map<string, Session>();
   private static starting = false;
   private static queueRunning = false;
+  /** Sites waiting for a free browser slot (Human steps → queue). */
+  private static humanQueue: number[] = [];
+  private static humanQueueActor = "staff#unknown";
+  private static filling = false;
+  private static lastQueueError: string | null = null;
+
+  /** Open sessions and the waiting queue, without page content. */
+  static list() {
+    const open = [...this.sessions.values()].filter(s => s.expires > Date.now()).map(s => {
+      let where = ""; try { const u = new URL(s.page.url()); where = u.origin + u.pathname; } catch { /* blank page */ }
+      return { session_id: s.id, site_id: s.siteId, url: where, expires_at: new Date(s.expires).toISOString(), workflow_steps: s.steps.length, opened_by: s.actor };
+    });
+    return { open, max_sessions: 2, queue: [...this.humanQueue], last_queue_error: this.lastQueueError };
+  }
+  /** Queue sites; a browser opens for the next one whenever a slot is free. */
+  static async startQueue(siteIds: number[], actor: string) {
+    const ids = [...new Set(siteIds.filter(n => Number.isSafeInteger(n) && n > 0))].slice(0, 50);
+    if (!ids.length) throw new BacklinkError('Choose at least one website.');
+    for (const siteId of ids) await BacklinkRegistry.get(siteId); // 404 for unknown sites
+    this.humanQueue = ids.filter(id => ![...this.sessions.values()].some(s => s.siteId === id));
+    this.humanQueueActor = actor; this.lastQueueError = null;
+    await this.fillSlots();
+    return this.list();
+  }
+  static stopQueue() { this.humanQueue = []; return this.list(); }
+  private static async fillSlots() {
+    if (this.filling) return;
+    this.filling = true;
+    try {
+      while (this.humanQueue.length && this.sessions.size < 2) {
+        const siteId = this.humanQueue.shift()!;
+        try { await this.open(siteId, this.humanQueueActor); }
+        catch (e) { this.lastQueueError = `Site ${siteId}: ${(e as Error).message}`; }
+      }
+    } finally { this.filling = false; }
+  }
 
   private static async retryLogin(siteId: number, actor: string) {
     const site = await BacklinkRegistry.get(siteId);
@@ -52,8 +90,25 @@ export class ChromiumVerification {
     const s = this.sessions.get(id);
     if (!s) return { closed: true };
     this.sessions.delete(id); clearTimeout(s.timer);
+    if (!s.persisted) await saveWorkflow(s.siteId, s.steps, false, s.actor).catch(() => undefined);
+    s.persisted = true;
     await s.browser.close().catch(() => undefined);
+    // A slot is free: open the next queued website.
+    setTimeout(() => void this.fillSlots(), 250).unref();
     return { closed: true };
+  }
+  /** Record the page structure after a person's action (never field values). */
+  private static async observe(s: Session) {
+    try {
+      await s.page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => undefined);
+      const site = await BacklinkRegistry.get(s.siteId);
+      const step = await observeStep(s.page, site.domain);
+      if (!step) return;
+      const last = s.steps[s.steps.length - 1];
+      if (last && last.signature === step.signature) return;
+      if (s.steps.length < 25) s.steps.push(step);
+    } catch { /* a navigating page gives no reliable structure */ }
+    finally { s.dirty = false; }
   }
   static async open(siteId: number, actor: string) {
     for (const s of this.sessions.values()) if (s.siteId === siteId && s.expires > Date.now()) return this.status(s.id);
@@ -77,9 +132,11 @@ export class ChromiumVerification {
       http = response?.status() || http;
       const id = randomUUID(), expires = Date.now() + 10 * 60000;
       const timer = setTimeout(() => void this.close(id), 10 * 60000); timer.unref();
-      const session: Session = { id, siteId, browser, context, page, expires, http, busy:false, timer };
+      const session: Session = { id, siteId, browser, context, page, expires, http, busy:false, timer, actor, steps:[], dirty:true, persisted:false };
       page.on('response', response => { if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) session.http = response.status(); });
+      page.on('framenavigated', frame => { if (frame === page.mainFrame()) session.dirty = true; });
       this.sessions.set(id, session);
+      await this.observe(session);
       await logActivity('backlink_site', siteId, 'VERIFICATION_BROWSER_OPENED', actor, { expires_at:new Date(expires).toISOString() });
       return this.status(id);
     } catch(error) { await browser?.close().catch(() => undefined); throw error; }
@@ -87,10 +144,13 @@ export class ChromiumVerification {
   }
   static async status(id: string) {
     const s = this.get(id);
-    return { session_id:id, site_id:s.siteId, url:s.page.url(), expires_at:new Date(s.expires).toISOString(), viewport:{width:1366,height:900}, identification:await identifyVerification(s.page), note:'Complete the security check yourself in this browser. This does not publish a listing.' };
+    const last = s.steps[s.steps.length - 1];
+    return { session_id:id, site_id:s.siteId, url:s.page.url(), expires_at:new Date(s.expires).toISOString(), viewport:{width:1366,height:900}, identification:await identifyVerification(s.page),
+      workflow:{ steps:s.steps.length, current_role:last?.role || null, roles:s.steps.map(x => x.role) },
+      note:'Complete the security check yourself in this browser. This does not publish a listing.' };
   }
   static async frame(id: string) {
-    return this.locked(id, s => s.page.screenshot({type:'jpeg',quality:75}));
+    return this.locked(id, async s => { if (s.dirty) await this.observe(s); return s.page.screenshot({type:'jpeg',quality:75}); });
   }
   static async input(id: string, input: any) {
     return this.locked(id, async s => {
@@ -107,6 +167,8 @@ export class ChromiumVerification {
         if (!Number.isFinite(input.delta) || Math.abs(input.delta) > 900) throw new BacklinkError('Invalid scroll distance.');
         await s.page.mouse.wheel(0,input.delta);
       } else throw new BacklinkError('Unsupported browser action.');
+      // Typed text is never recorded; only the resulting page structure is.
+      if (input.type !== 'text') { await s.page.waitForTimeout(400); await this.observe(s); }
       return this.status(id);
     });
   }
@@ -140,7 +202,12 @@ export class ChromiumVerification {
     const result = await this.locked(id, async s => {
       const site=await BacklinkRegistry.get(s.siteId), cfg=JSON.parse(site.login_config_json||'{}');
       const signedIn = !!(cfg.success_selector && await s.page.locator(cfg.success_selector).first().isVisible().catch(()=>false)) || !!(cfg.success_url_pattern && new RegExp(cfg.success_url_pattern,'i').test(s.page.url())) || await s.page.locator('a:has-text("Sign out"), button:has-text("Sign out"), a:has-text("Log out"), button:has-text("Log out")').first().isVisible().catch(()=>false);
-      return this.persist(s,actor,signedIn,true);
+      const saved = await this.persist(s,actor,signedIn,true);
+      // Only a session that really saved marks the workflow as complete.
+      await this.observe(s);
+      await saveWorkflow(s.siteId, s.steps, true, actor).catch(() => undefined);
+      s.persisted = true;
+      return saved;
     });
     await this.close(id);
     return {...result,login_retry:result.signed_in ? null : await this.retryLogin(result.site_id,actor)};
@@ -149,6 +216,8 @@ export class ChromiumVerification {
     // Do not disturb an interactive browser already being used by a person.
     for(const s of this.sessions.values()) if(s.siteId===siteId) throw new BacklinkError('An interactive verification is already open. Finish or close it first.',409);
     const opened=await this.open(siteId,actor);
+    // An automatic check is not a person's workflow: never record it.
+    const auto=this.sessions.get(opened.session_id); if(auto) auto.persisted=true;
     let result;
     try { result=await this.locked(opened.session_id,s=>this.persist(s,actor,false,false)); }
     finally { await this.close(opened.session_id); }

@@ -6,7 +6,7 @@ import { BacklinkCredentials, type SiteSecret } from "./credentials.js";
 import { BacklinkNetwork } from "./network.js";
 import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, settleAfterSubmit,launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
 import { BacklinkError, isTestMode, logActivity, redact, sqlNow } from "./common.js";
-import { BacklinkMailbox } from "./mailbox.js";
+import { BacklinkMailbox, passwordLinkConfig } from "./mailbox.js";
 import { phoneE164, phoneIntl, phoneLocal } from "./publishers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -234,6 +234,10 @@ export class BacklinkRegistration {
               else { outcome = "unclear"; detail = refusal ? `The site says: ${refusal}` : "Submitted, but the result page did not confirm success. Check the inbox and the site by hand."; }
             }
             if (outcome === "registered") await storeState(siteId, context, "automation");
+            // The site emails a password-setup link: the account is finished only after that link is used.
+            if (passwordLinkConfig(site) && ["registered", "unclear"].includes(outcome)) {
+              outcome = "pending_verification"; detail = `${detail} The site emails a password-setup link; the engine sets the password from it.`;
+            }
           }
         }
       }

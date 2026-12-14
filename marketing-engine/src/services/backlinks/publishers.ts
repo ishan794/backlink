@@ -277,6 +277,50 @@ async function formRefusal(page: Page, cfg: FormConfig): Promise<string | null> 
   return m ? m[0].trim().slice(0, 160) : null;
 }
 
+/**
+ * After submit: if the site's code box appears, wait for the emailed code (up to ~2 minutes) and enter it.
+ * A code box with no code, or a code the site did not confirm, leaves the listing unconfirmed (needs review).
+ */
+async function enterEmailedCode(page: Page, site: any, ic: NonNullable<FormConfig["inline_code"]>, since: Date) {
+  const field = page.locator(`${ic.code_selector} >> visible=true`).first();
+  if (!await field.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false)) return;
+  // Some sites only email the code after a "send code" button is pressed.
+  if (ic.send_selector) {
+    const send = page.locator(`${ic.send_selector} >> visible=true`).first();
+    if (await send.isVisible().catch(() => false)) { since = new Date(Date.now() - 30_000); await send.click({ timeout: 10_000 }); }
+  }
+  const { BacklinkMailbox } = await import("./mailbox.js");
+  for (let i = 0; i < 8; i++) {
+    await page.waitForTimeout(15_000);
+    const found = await BacklinkMailbox.findVerification(site.id, since, false, true).catch(() => null);
+    if (!found?.found || !found.code) continue;
+    await field.fill(found.code);
+    await page.locator(`${ic.submit_selector} >> visible=true`).first().click({ timeout: 10_000 });
+    await settleAfterSubmit(page);
+    await page.waitForTimeout(2_000);
+    const confirmed = ic.success_selector
+      ? await page.locator(ic.success_selector).first().waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false)
+      : !await field.isVisible().catch(() => false);
+    if (!confirmed) throw new PublishError("The emailed code was entered, but the site did not confirm it. Check the site before retrying.", false, true);
+    return;
+  }
+  throw new PublishError("The site asked for an emailed code after the form was sent, and no code arrived within 2 minutes. The listing is not confirmed; check the site.", false, true);
+}
+
+export interface NextStep {
+  /** Element that shows this page is ready (waited for up to 45 s). */
+  wait_selector: string;
+  /** CSS selector → content key, as in `fields`. Text longer than the input's maxlength is cut at a sentence end. */
+  fields?: Record<string, string>;
+  logo_selector?: string;
+  screenshots_selector?: string;
+  screenshots_min?: number;
+  screenshots_max?: number;
+  submit_selector: string;
+  /** Shown when the step was accepted; without it the step counts as accepted once wait_selector is gone (up to 3 min). */
+  success_selector?: string;
+}
+
 export interface FormConfig {
   url: string;
   /** CSS selector → content field ("title" | "description" | "url" | "keywords" | "anchor" | "body") or "=literal". */
@@ -286,6 +330,9 @@ export interface FormConfig {
   upload_success_selector?: string;
   submit_selector: string;
   success_selector?: string;
+  /** The site asks for an emailed code after the form is sent: the engine reads it from the connected
+   *  Gmail (only from the site's own domain, sent after the submit) and enters it. Never logged. */
+  inline_code?: { code_selector: string; submit_selector: string; success_selector?: string; send_selector?: string };
   /** Selector of the site's validation-error message; visible after submit = the form was refused. */
   failure_selector?: string;
   /** Regex the page URL matches after a successful submit (waited for up to ~25 s). */
@@ -296,6 +343,13 @@ export interface FormConfig {
   file_selectors?: string[];
   /** Image input that needs a square logo: gets the real TenderHub logo on a square brand-blue tile (not the poster). */
   logo_selector?: string;
+  /** Image input for product screenshots: gets the real tenderhub.lk screenshots kept in storage (brand-screenshots/). */
+  screenshots_selector?: string;
+  screenshots_min?: number;
+  screenshots_max?: number;
+  /** Pages the site shows after the form (and after an emailed code), e.g. "step 2: upload icon and screenshots".
+   *  Live runs only: each step waits for its page, fills it and presses its submit button. */
+  next_steps?: NextStep[];
   /** Checkboxes to tick (terms the admin already confirmed for this site). */
   check?: string[];
   /** Widget steps run after the fields, e.g. a category search box: type, then click the first suggestion. */
@@ -399,6 +453,67 @@ export async function squareLogo(): Promise<string> {
   return file;
 }
 
+/** Real screenshots of tenderhub.lk kept in storage (brand-screenshots/), in file-name order. Captured from the live site; never generated. */
+export function productScreenshots(): string[] {
+  const dir = path.join(CONFIG.BACKLINK_ARTIFACTS_DIR, "brand-screenshots");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).sort().map((f) => path.join(dir, f));
+}
+
+async function uploadScreenshots(page: any, selector: string, min = 1, max = 10) {
+  const files = productScreenshots();
+  if (files.length < min) throw new PublishError(`The form needs at least ${min} product screenshots, but ${files.length} are stored (brand-screenshots/). Nothing was submitted.`);
+  await page.locator(selector).first().setInputFiles(files.slice(0, Math.max(min, Math.min(max, files.length))));
+}
+
+/** Wait until the page no longer says it is uploading (English or Chinese progress text). */
+async function waitForUploads(page: any) {
+  await page.waitForTimeout(1_000);
+  await page.waitForFunction(() => !/\buploading\b|上传中|上傳中/i.test(document.body.innerText), undefined, { timeout: 120_000, polling: 500 }).catch(() => undefined);
+  await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+}
+
+/** Shorten text to fit an input's maxlength, ending at a sentence break where possible. */
+export function fitText(value: string, max: number) {
+  if (!max || max <= 0 || value.length <= max) return value;
+  const cut = value.slice(0, max);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("。"), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  if (end >= max * 0.5) return cut.slice(0, end + 1).trim();
+  const space = cut.lastIndexOf(" ", max - 1);
+  return (space > max * 0.5 ? cut.slice(0, space) : cut.slice(0, max - 1)).trim().replace(/[,;:]$/, "") + "…";
+}
+
+/** A page shown after the main form (live runs only). Any failure here means the listing is not complete. */
+async function runNextStep(page: any, site: any, step: NextStep, index: number, content: any, secret: SiteSecret | null) {
+  const label = `step ${index + 2}`;
+  const ready = await page.locator(step.wait_selector).first().waitFor({ state: "visible", timeout: 45_000 }).then(() => true, () => false);
+  if (!ready) {
+    const file = artifactFile(site.id, `${label.replace(" ", "-")}-missing.png`);
+    await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
+    throw new PublishError(`The site did not show ${label} (${step.wait_selector}); the listing is not complete. Check ${path.basename(file)}.`, false, true);
+  }
+  for (const [selector, key] of Object.entries(step.fields || {})) {
+    const field = page.locator(selector).first();
+    const max = await field.evaluate((el: Element) => (el as HTMLInputElement).maxLength).catch(() => -1);
+    await field.fill(fitText(fieldValue(content, key, secret), max));
+  }
+  if (step.logo_selector) { await page.locator(step.logo_selector).first().setInputFiles(await squareLogo()); await waitForUploads(page); }
+  if (step.screenshots_selector) { await uploadScreenshots(page, step.screenshots_selector, step.screenshots_min, step.screenshots_max); await waitForUploads(page); }
+  const pay = await paymentStep(page);
+  if (pay) throw new PublishError(`On ${label} the site asked for payment (${pay}). Only free plans are used, so nothing was paid; the listing is not complete.`, false, true);
+  await page.locator(`${step.submit_selector} >> visible=true`).first().click({ timeout: 15_000 });
+  await settleAfterSubmit(page);
+  const accepted = step.success_selector
+    ? await page.locator(step.success_selector).first().waitFor({ state: "visible", timeout: 180_000 }).then(() => true, () => false)
+    : await page.locator(step.wait_selector).first().waitFor({ state: "hidden", timeout: 180_000 }).then(() => true, () => false);
+  if (!accepted) {
+    const file = artifactFile(site.id, `${label.replace(" ", "-")}-not-accepted.png`);
+    await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
+    const refusal = await page.locator(".error:visible, [role=alert]:visible").first().innerText().catch(() => "");
+    throw new PublishError(`The site did not accept ${label}${refusal ? `: ${refusal.slice(0, 200)}` : ""}. The listing is not complete; check ${path.basename(file)}.`, false, true);
+  }
+}
+
 async function fillForm(page: any, cfg: FormConfig, content: any, secret: SiteSecret | null) {
   for (const [selector, key] of Object.entries(cfg.fields)) {
     const value = fieldValue(content, key, secret);
@@ -426,6 +541,7 @@ async function fillForm(page: any, cfg: FormConfig, content: any, secret: SiteSe
   }
   for (const selector of cfg.check || []) await page.locator(selector).first().check();
   if (cfg.logo_selector) await page.locator(cfg.logo_selector).first().setInputFiles(await squareLogo());
+  if (cfg.screenshots_selector) { await uploadScreenshots(page, cfg.screenshots_selector, cfg.screenshots_min, cfg.screenshots_max); await waitForUploads(page); }
   if (content.poster_path && fs.existsSync(content.poster_path)) {
     for (const selector of [cfg.file_selector, ...(cfg.file_selectors || [])].filter(Boolean) as string[]) {
       await page.locator(selector).first().setInputFiles(content.poster_path);
@@ -510,14 +626,17 @@ const browserForm: Publisher = {
       // Watch the page's own response to the submit: a site that answers with an
       // error page (e.g. HTTP 500) did not save the listing.
       const navigation = page.waitForNavigation({ timeout: 20_000 }).catch(() => null);
+      const submittedAt = new Date(Date.now() - 60_000);
       await page.locator(cfg.submit_selector).first().click();
       const response = await navigation;
       await settleAfterSubmit(page, cfg.success_url_pattern);
+      if (cfg.inline_code) await enterEmailedCode(page, site, cfg.inline_code, submittedAt);
       if (response && response.status() >= 400) {
         const file = artifactFile(site.id, "form-error.png");
         await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
         throw new PublishError(`The site answered the submission with HTTP ${response.status()}; the listing was not saved. Check the error screenshot (${path.basename(file)}) and fix the mapping or content before retrying.`, false);
       }
+      for (const [i, step] of (cfg.next_steps || []).entries()) await runNextStep(page, site, step, i, content, secret);
       const after = await pageChallenge(page);
       const file = artifactFile(site.id, "form-submitted.png");
       await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
