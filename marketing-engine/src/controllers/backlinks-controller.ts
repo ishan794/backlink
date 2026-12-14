@@ -1,3 +1,8 @@
+import { BacklinkBulk } from "../services/backlinks/bulk.js";
+import { ChromiumVerification } from "../services/backlinks/chromium-verification.js";
+import { approveFirstLive, checkSavedSession, forgetSession, humanOverview, refreshHumanStatuses, setBlocked, setHumanStep, testFill } from "../services/backlinks/human-loop.js";
+import { reviewWorkflow } from "../services/backlinks/workflow-learning.js";
+import { PublicationIdentification } from "../services/backlinks/identification.js";
 import type { Request, Response } from "express";
 import { BacklinkError } from "../services/backlinks/common.js";
 import { BacklinkRegistry, publicSite } from "../services/backlinks/registry.js";
@@ -9,7 +14,22 @@ import { BacklinkContent } from "../services/backlinks/content.js";
 import { BacklinkWorker, finalVerification } from "../services/backlinks/worker.js";
 import { BacklinkMonitor } from "../services/backlinks/monitor.js";
 import { BacklinkAccounts, BacklinkRegistration } from "../services/backlinks/register.js";
+import { BacklinkMailbox, maskLink } from "../services/backlinks/mailbox.js";
+import { renderAdPoster, AD_POSTER_FORMATS, type AdPosterFormat } from "../services/backlinks/ad-poster.js";
+import { CONFIG } from "../config/env.js";
+import fs from "fs";
+import path from "path";
+import { BacklinkSchedule } from "../services/backlinks/schedule.js";
+import { checkCandidates, discoverFreeSites, discoveryStatus } from "../services/backlinks/discovery.js";
+import { publishedRows, publishedXlsx, liveLinkRows, posterAdRows, campaignXlsx } from "../services/backlinks/export.js";
+import { Autonomy } from "../services/backlinks/autonomous.js";
+import { connectorReveal, connectorStatus } from "../services/backlinks/connector.js";
+import { inspectForm, readSitePage } from "../services/backlinks/form-inspect.js";
+import { queryOne } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
+import { backlinkOverview } from "../services/backlinks/overview.js";
+import { PosterLibrary } from "../services/backlinks/posters.js";
+import { DiscoverySources } from "../services/backlinks/sources.js";
 
 const who = (req: Request) => `staff#${String(req.header("x-marketing-actor") || "unknown").replace(/[^0-9a-zA-Z_@.-]/g, "").slice(0, 60)}`;
 const id = (req: Request, name = "id") => {
@@ -28,7 +48,77 @@ const run = async (res: Response, task: () => Promise<unknown>) => {
   }
 };
 
+/** Switching autonomy on, its settings and resuming after a stop are the owner's: never the Claude connector or the engine itself. */
+const ownerOnly = (req: Request) => {
+  const actor = who(req);
+  if (/mcp|claude|connector|autonomy|policy/i.test(actor)) throw new BacklinkError("Only the owner can change autonomous operation, in the admin panel.", 403);
+  return actor;
+};
+
 export class BacklinksController {
+  static autonomy(_req: Request, res: Response) { return run(res, () => Autonomy.dashboard()); }
+  static autonomyAuthorize(req: Request, res: Response) { return run(res, () => Autonomy.authorize(String(req.body?.confirm || ""), ownerOnly(req))); }
+  static autonomyDisable(req: Request, res: Response) { return run(res, () => Autonomy.disable(who(req))); }
+  static autonomySettings(req: Request, res: Response) { return run(res, () => Autonomy.updateSettings(req.body || {}, ownerOnly(req))); }
+  static autonomyStop(req: Request, res: Response) { return run(res, () => Autonomy.stop(String(req.body?.reason || ""), who(req))); }
+  static autonomyResume(req: Request, res: Response) { return run(res, () => Autonomy.resume(ownerOnly(req))); }
+  static autonomyRun(req: Request, res: Response) { return run(res, () => Autonomy.cycle(who(req), true)); }
+  static autonomyReview(req: Request, res: Response) { return run(res, () => Autonomy.review(Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : undefined)); }
+  static autonomyConfigure(req: Request, res: Response) { return run(res, () => Autonomy.configure(id(req), who(req))); }
+  static backups(_req: Request, res: Response) { return run(res, () => Autonomy.backups()); }
+  static backupNow(_req: Request, res: Response) { return run(res, () => Autonomy.backupNow("manual")); }
+  static excludeSite(req: Request, res: Response) {
+    return run(res, async () => {
+      const reason = String(req.body?.reason || "").trim();
+      if (reason.length < 3) throw new BacklinkError("Give the reason for excluding the website.");
+      await BacklinkRegistry.exclude(id(req), reason, who(req));
+      return publicSite(await BacklinkRegistry.get(id(req)));
+    });
+  }
+  static reactivateSite(req: Request, res: Response) { return run(res, async () => publicSite(await BacklinkRegistry.reactivate(id(req), who(req)))); }
+  static sheetPosterAds(_req: Request, res: Response) { return run(res, () => posterAdRows()); }
+  static sheetLiveLinks(_req: Request, res: Response) { return run(res, () => liveLinkRows()); }
+  static async sheetExport(req: Request, res: Response) {
+    try {
+      const list = req.params.list === "live-links" ? "live-links" : "poster-ads";
+      const { file } = await campaignXlsx(list);
+      res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("content-disposition", `attachment; filename="tenderhub-${list}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.setHeader("cache-control", "no-store");
+      res.end(file);
+    } catch {
+      res.status(500).json({ success: false, error: "Export could not be made." });
+    }
+  }
+  static bulkStart(req: Request,res: Response){return run(res,()=>BacklinkBulk.start(Number(req.body?.count ?? 54),req.body?.approve_content===true,who(req),Array.isArray(req.body?.site_ids)?req.body.site_ids.map(Number):undefined,req.body?.action==='check_only'));}
+  static bulkStatus(_req: Request,res: Response){return run(res,()=>BacklinkBulk.status());}
+  static bulkTargets(_req: Request,res: Response){return run(res,()=>BacklinkBulk.targets());}
+  static bulkPromote(req: Request,res: Response){return run(res,()=>BacklinkBulk.promote(id(req),who(req),req.body?.approve_content===true));}
+  static chromiumCheck(req: Request, res: Response) { return run(res, () => ChromiumVerification.check(id(req),who(req))); }
+  static chromiumOpen(req: Request, res: Response) { return run(res, () => ChromiumVerification.open(id(req),who(req))); }
+  static chromiumStatus(req: Request, res: Response) { return run(res, () => ChromiumVerification.status(String(req.params.sessionId))); }
+  static chromiumInput(req: Request, res: Response) { return run(res, () => ChromiumVerification.input(String(req.params.sessionId),req.body || {})); }
+  static chromiumComplete(req: Request, res: Response) { return run(res, () => ChromiumVerification.complete(String(req.params.sessionId),who(req))); }
+  static chromiumClose(req: Request, res: Response) { return run(res, () => ChromiumVerification.close(String(req.params.sessionId))); }
+
+  // Human-in-the-loop onboarding
+  static humanOverview(_req: Request, res: Response) { return run(res, () => humanOverview()); }
+  static humanQueueStart(req: Request, res: Response) { return run(res, () => ChromiumVerification.startQueue(Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : [], who(req))); }
+  static humanQueueStop(_req: Request, res: Response) { return run(res, async () => ChromiumVerification.stopQueue()); }
+  static humanStep(req: Request, res: Response) { return run(res, () => setHumanStep(id(req), req.body?.kind ? String(req.body.kind) : null, String(req.body?.note || ""), who(req))); }
+  static humanStatuses(_req: Request, res: Response) { return run(res, () => refreshHumanStatuses()); }
+  static humanStatus(req: Request, res: Response) { return run(res, () => setBlocked(id(req), req.body?.status === "BLOCKED", String(req.body?.note || ""), who(req))); }
+  static sessionCheck(req: Request, res: Response) { return run(res, () => checkSavedSession(id(req))); }
+  static sessionForget(req: Request, res: Response) { return run(res, () => forgetSession(id(req), who(req))); }
+  static workflowReview(req: Request, res: Response) { return run(res, () => reviewWorkflow(id(req), who(req))); }
+  static approveFirstLive(req: Request, res: Response) { return run(res, () => approveFirstLive(id(req), who(req))); }
+  static testFill(req: Request, res: Response) { return run(res, () => testFill(id(req), who(req))); }
+  static async chromiumFrame(req: Request, res: Response) {
+    try { const data=await ChromiumVerification.frame(String(req.params.sessionId)); res.setHeader('Cache-Control','no-store');res.type('image/jpeg').send(data); }
+    catch(error) { res.status(error instanceof BacklinkError ? error.status : 500).json({success:false,error:error instanceof BacklinkError ? error.message : 'Browser frame unavailable.'}); }
+  }
+  static identification(_req: Request, res: Response) { return run(res, () => PublicationIdentification.status()); }
+  static identify(_req: Request, res: Response) { return run(res, () => PublicationIdentification.runDue()); }
   static summary(_req: Request, res: Response) { return run(res, backlinkSummary); }
   static activity(req: Request, res: Response) { return run(res, () => backlinkActivity(Number(req.query.limit) || 100)); }
 
@@ -41,6 +131,43 @@ export class BacklinksController {
     return run(res, () => {
       if (typeof req.body?.csv !== "string" || req.body.csv.length > 2_000_000) throw new BacklinkError("Send the CSV text as { csv }.");
       return BacklinkRegistry.importCsv(req.body.csv, who(req));
+    });
+  }
+  static importAdditionalSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const csv = await fs.promises.readFile(path.resolve("data/backlink-additional.csv"), "utf8");
+      return BacklinkRegistry.importCsv(csv, who(req), true);
+    });
+  }
+  /** Finds new free sites, then checks each one in the background (read-only form + terms check). */
+  static discoverSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const result = await discoverFreeSites(who(req));
+      if (result.added.length) void checkCandidates(result.added.map((s) => s.id), who(req)).catch(() => undefined);
+      return { ...result, checking: result.added.length > 0 };
+    });
+  }
+  static discovery(_req: Request, res: Response) { return run(res, () => discoveryStatus()); }
+  /** Real published listing links (live mode). ?scope=all also lists submissions still under the site's review. */
+  static publishedLinks(req: Request, res: Response) { return run(res, () => publishedRows(req.query.scope === "all" ? "all" : "live")); }
+  static async publishedExport(req: Request, res: Response) {
+    try {
+      const scope = req.query.scope === "all" ? "all" : "live";
+      const { file } = await publishedXlsx(scope);
+      const name = `tenderhub-${scope === "all" ? "submissions" : "published-links"}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("content-disposition", `attachment; filename="${name}"`);
+      res.setHeader("cache-control", "no-store");
+      res.end(file);
+    } catch {
+      res.status(500).json({ success: false, error: "Export could not be made." });
+    }
+  }
+  static checkFreeSites(req: Request, res: Response) {
+    return run(res, async () => {
+      const ids = Array.isArray(req.body?.site_ids) ? req.body.site_ids.map(Number) : undefined;
+      void checkCandidates(ids, who(req)).catch(() => undefined);
+      return { started: true, status: await discoveryStatus() };
     });
   }
   static automationPolicy(req: Request, res: Response) {
@@ -82,20 +209,102 @@ export class BacklinksController {
   static register(req: Request, res: Response) { return run(res, () => BacklinkRegistration.register(id(req), who(req))); }
   static ensureAccount(req: Request, res: Response) { return run(res, () => BacklinkAccounts.ensure(id(req), who(req))); }
   static runAccounts(req: Request, res: Response) { return run(res, () => BacklinkAccounts.runDue(Number(req.body?.limit) || 3, who(req))); }
-  static checkSession(req: Request, res: Response) { return run(res, () => BacklinkBrowser.checkSession(id(req))); }
-  static humanSession(req: Request, res: Response) {
-    // Starts a visible window on the engine host and returns immediately.
+  // Gmail mailbox for verification emails (app password is write-only)
+  static mailboxes(_req: Request, res: Response) { return run(res, () => BacklinkMailbox.list()); }
+  /** Claude custom connector: status and masked URL; the full URL only through connectorReveal (logged). */
+  static connector(_req: Request, res: Response) { return run(res, () => connectorStatus()); }
+  static connectorReveal(req: Request, res: Response) { return run(res, () => connectorReveal(who(req))); }
+  static setMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.set(req.body || {}, who(req))); }
+  static testMailbox(req: Request, res: Response) { return run(res, () => BacklinkMailbox.test(String(req.body?.email || ""), who(req))); }
+  static removeMailbox(req: Request, res: Response) { return run(res, async () => { await BacklinkMailbox.remove(String(req.body?.email || ""), who(req)); return { removed: true }; }); }
+  static findVerificationEmail(req: Request, res: Response) {
     return run(res, async () => {
       const siteId = id(req);
-      await BacklinkRegistry.get(siteId);
-      void BacklinkBrowser.openForHuman(siteId, who(req), Number(req.body?.timeout_minutes) || 10)
-        .catch((e) => console.error("[Backlinks] Human session failed:", (e as Error).message.split("\n")[0]));
-      return { started: true, note: "A browser window opened on the engine host. Complete any check and sign in; the session is saved automatically." };
+      const f = await BacklinkMailbox.findVerification(siteId, await BacklinkMailbox.registeredSince(siteId));
+      // The code itself is never returned.
+      return f.found ? { found: true, subject: f.subject, from: f.from, received: f.received, folder: f.folder, link: f.code ? "(emailed code)" : maskLink(f.url) } : f;
     });
+  }
+  static completeEmailVerification(req: Request, res: Response) { return run(res, () => BacklinkMailbox.completeVerification(id(req), who(req))); }
+  static checkSession(req: Request, res: Response) { return run(res, () => BacklinkBrowser.checkSession(id(req))); }
+  static humanSession(req: Request, res: Response) {
+    return run(res, async () => ({started:true,...await ChromiumVerification.open(id(req),who(req)),note:'Use Verify in browser on this website row in the dashboard to complete the check and save the session.'}));
   }
 
   // Content
   static rankedTenders(req: Request, res: Response) { return run(res, () => BacklinkContent.rankedTenders(Number(req.query.limit) || 10)); }
+  // Ad posters (images; only files inside the posters folder are ever served)
+  static async posterPreview(req: Request, res: Response) {
+    try {
+      const format = String(req.query.format || "portrait") as AdPosterFormat;
+      if (!(format in AD_POSTER_FORMATS)) return res.status(400).json({ success: false, error: "format must be portrait, square or landscape." });
+      const img = await renderAdPoster({ format, variant: Number(req.query.variant) || 0 });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store"); res.end(img);
+    } catch (e) {
+      console.error("[Backlinks] Poster preview failed:", e instanceof Error ? e.message.split("\n")[0] : e);
+      res.status(500).json({ success: false, error: "Poster could not be rendered." });
+    }
+  }
+  static async contentPoster(req: Request, res: Response) {
+    try {
+      const row = await BacklinkContent.get(id(req));
+      const file = row.poster_path ? path.resolve(row.poster_path) : "";
+      const root = path.resolve(CONFIG.POSTERS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "This content has no poster." });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Poster could not be read." });
+    }
+  }
+  static inspectForm(req: Request, res: Response) { return run(res, () => inspectForm(id(req), typeof req.body?.url === "string" ? req.body.url : undefined, who(req))); }
+  static readPage(req: Request, res: Response) { return run(res, () => readSitePage(id(req), typeof req.body?.url === "string" ? req.body.url : undefined, who(req))); }
+  /** Screenshot a test or live run took (only files inside the artifacts folder). */
+  static async publicationArtifact(req: Request, res: Response) {
+    try {
+      const row = await queryOne<any>("SELECT artifact_path FROM backlink_publications WHERE id = ?", [id(req)]);
+      const file = row?.artifact_path ? path.resolve(row.artifact_path) : "";
+      const root = path.resolve(CONFIG.BACKLINK_ARTIFACTS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "No screenshot for this publication." });
+      res.setHeader("content-type", "image/png"); res.setHeader("cache-control", "no-store"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Screenshot could not be read." });
+    }
+  }
+  // Weekly ad schedule
+  static schedule(_req: Request, res: Response) { return run(res, () => BacklinkSchedule.status()); }
+  static setSchedule(req: Request, res: Response) { return run(res, () => BacklinkSchedule.update(req.body || {}, who(req))); }
+  static overview(_req: Request, res: Response) { return run(res, () => backlinkOverview()); }
+  static reports(_req: Request, res: Response) { return run(res, () => BacklinkSchedule.reports(30)); }
+  static posterLibrary(_req: Request, res: Response) { return run(res, async () => ({ stats: await PosterLibrary.stats(), posters: await PosterLibrary.list(300) })); }
+  static async libraryPosterImage(req: Request, res: Response) {
+    try {
+      const row = await queryOne<{ poster_path: string }>("SELECT poster_path FROM backlink_posters WHERE id = ?", [id(req)]);
+      const file = row?.poster_path ? path.resolve(row.poster_path) : "";
+      const root = path.resolve(CONFIG.POSTERS_DIR) + path.sep;
+      if (!file || !file.startsWith(root) || !fs.existsSync(file)) return res.status(404).json({ success: false, error: "Poster file not found." });
+      res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "private, max-age=3600"); fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      if (e instanceof BacklinkError) return res.status(e.status).json({ success: false, error: e.message });
+      res.status(500).json({ success: false, error: "Poster could not be read." });
+    }
+  }
+  static discoverySources(_req: Request, res: Response) { return run(res, () => DiscoverySources.list(300)); }
+  static addDiscoverySources(req: Request, res: Response) {
+    return run(res, () => {
+      const raw = req.body?.urls;
+      const urls = Array.isArray(raw) ? raw.map(String) : String(raw || "").split(/[\s,]+/).filter(Boolean);
+      return DiscoverySources.add({ urls, kind: req.body?.kind, region: req.body?.region, label: req.body?.label }, who(req));
+    });
+  }
+  static approvePending(req: Request, res: Response) {
+    return run(res, async () => {
+      const ids = Array.isArray(req.body?.content_ids) ? req.body.content_ids.map(Number).filter((n: number) => Number.isSafeInteger(n) && n > 0) : undefined;
+      return { ...(await BacklinkSchedule.approvePending(who(req), ids)), status: await BacklinkSchedule.status() };
+    });
+  }
+  static runSchedule(req: Request, res: Response) { return run(res, async () => ({ ...(await BacklinkSchedule.tick(who(req), true)), status: await BacklinkSchedule.status() })); }
   static content(req: Request, res: Response) { return run(res, () => BacklinkContent.list({ siteId: Number(req.query.site_id) || undefined, status: typeof req.query.status === "string" ? req.query.status : undefined })); }
   static generate(req: Request, res: Response) {
     const b = req.body || {};
@@ -125,6 +334,7 @@ export class BacklinksController {
   }
   static cancel(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.cancel(id(req), who(req)); return { cancelled: true }; }); }
   static retry(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.retry(id(req), who(req)); return { requeued: true }; }); }
+  static notListed(req: Request, res: Response) { return run(res, async () => { await BacklinkWorker.markNotListed(id(req), String(req.body?.reason || ""), who(req)); return { not_listed: true }; }); }
 
   // Monitoring
   static links(_req: Request, res: Response) { return run(res, () => BacklinkMonitor.list()); }

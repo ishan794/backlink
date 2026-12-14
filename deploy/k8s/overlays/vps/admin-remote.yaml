@@ -1,0 +1,63 @@
+# Backlinks admin panel over HTTPS on the VPS address (user request 2026-12-11):
+#   https://51-79-164-56.sslip.io/backlinks-admin
+# sslip.io maps the hostname to 51.79.164.56, so Traefik can hold a Let's Encrypt
+# certificate for it (a bare IP cannot get one; plain HTTP would send the
+# engine key unencrypted).
+#
+# Only the admin page, its two assets and the backlinks API are published.
+# Every API call still needs the engine key (x-marketing-key, checked in
+# constant time by the engine). The rest of the engine (other /api/v1 routes,
+# /storage, the marketing dashboard) stays internal. Traefik rate-limits each
+# client address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backlink-admin-from-traefik
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: backlink-engine
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 4000
+          protocol: TCP
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: backlink-admin-ratelimit
+spec:
+  rateLimit:
+    average: 30
+    period: 1s
+    burst: 60
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backlink-admin-remote
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le
+    traefik.ingress.kubernetes.io/router.middlewares: tenderhub-backlinks-backlink-admin-ratelimit@kubernetescrd
+spec:
+  rules:
+    - host: 51-79-164-56.sslip.io
+      http:
+        paths:
+          - { path: /backlinks-admin, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin.html, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin.css, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /api/v1/backlinks, pathType: Prefix, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+  tls:
+    - hosts: [51-79-164-56.sslip.io]

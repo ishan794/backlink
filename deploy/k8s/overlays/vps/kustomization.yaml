@@ -5,13 +5,65 @@
 #   kubectl apply -k deploy/k8s/overlays/vps
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+namespace: tenderhub-backlinks
 resources:
   - ../../base
+  - mcp-remote.yaml
+  - admin-remote.yaml
 images:
   - name: ghcr.io/ishan794/tenderhub-backlinks
     newName: docker.io/library/tenderhub-backlinks
-    newTag: 1.0.1
+    newTag: 2.0.0
 patches:
+  # The admin panel's Accounts page shows the Claude connector URL (masked; full URL on a logged reveal).
+  - target: { kind: Deployment, name: backlink-engine }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value:
+          - name: BACKLINK_MCP_PUBLIC_BASE
+            value: https://51-79-164-56.sslip.io/mcp
+          - name: BACKLINK_MCP_HTTP_TOKEN
+            valueFrom:
+              secretKeyRef: { name: backlink-mcp-remote, key: BACKLINK_MCP_HTTP_TOKEN }
+  # Remote MCP connector sidecar (see mcp-remote.yaml): the engine image plus
+  # mcp/backlinks-mcp-http.mjs, built on the node (deploy/docker/Dockerfile.mcp-remote).
+  # Its own process; reaches the engine on 127.0.0.1:4000 inside the pod.
+  - target: { kind: Deployment, name: backlink-engine }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/-
+        value:
+          name: mcp-remote
+          image: docker.io/library/tenderhub-backlinks-mcp:1.0.50-1
+          imagePullPolicy: Never
+          command: ["/sbin/tini", "--", "node", "mcp/backlinks-mcp-http.mjs"]
+          ports:
+            - name: mcp
+              containerPort: 4100
+          env:
+            - name: BACKLINK_ENGINE_URL
+              value: http://127.0.0.1:4000
+            - name: BACKLINK_MCP_ACTOR
+              value: claude-connector
+            - name: MARKETING_API_KEY
+              valueFrom:
+                secretKeyRef: { name: backlink-engine-secrets, key: MARKETING_API_KEY }
+            - name: BACKLINK_MCP_HTTP_TOKEN
+              valueFrom:
+                secretKeyRef: { name: backlink-mcp-remote, key: BACKLINK_MCP_HTTP_TOKEN }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 20m, memory: 48Mi }
+            limits: { cpu: 500m, memory: 192Mi }
+          readinessProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 10
   - target: { kind: Deployment, name: backlink-engine }
     patch: |-
       - op: replace
@@ -23,6 +75,16 @@ patches:
       - op: replace
         path: /data/BACKLINK_EXPECTED_EGRESS_IP
         value: 51.79.164.56
+  # Live: approved posts are really submitted (staff decision, 2026-12-04).
+  # Only sites marked browser_permitted after a terms check are posted to.
+  - target: { kind: ConfigMap, name: backlink-engine-config }
+    patch: |-
+      - op: replace
+        path: /data/BACKLINK_MODE
+        value: live
+      - op: replace
+        path: /data/BACKLINK_DISCOVERY_ENABLED
+        value: "true"
   - target: { kind: PersistentVolumeClaim, name: backlink-engine-storage }
     patch: |-
       - op: replace

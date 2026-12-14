@@ -13,6 +13,7 @@ export async function backlinkSummary() {
     mode: CONFIG.BACKLINK_MODE,
     credential_key_configured: CONFIG.BACKLINK_CREDENTIAL_KEY.length >= 32,
     shared_identity: await BacklinkCredentials.sharedStatus(),
+    mailboxes: await n("SELECT COUNT(*) AS n FROM backlink_mailboxes WHERE status = 'connected'").then((connected) => ({ connected })),
     network: { ...BacklinkNetwork.describe(), last_check: lastEgress },
     sites: {
       total: await n("SELECT COUNT(*) AS n FROM backlink_sites"),

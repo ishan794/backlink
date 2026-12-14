@@ -1,14 +1,28 @@
 import { queryAll, queryOne, execute } from "../../db/database.js";
-import { BacklinkError, domainOf, logActivity, normalizeUrl, sqlNow } from "./common.js";
+import { BacklinkError, domainOf, isPaidOnly, logActivity, normalizeUrl, sqlNow } from "./common.js";
+
+/** Check an inline_code block; returns the problem or null. */
+export function inlineCodeProblem(v: any): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) return "inline_code must be an object.";
+  for (const k of Object.keys(v)) if (!["code_selector", "submit_selector", "success_selector"].includes(k)) return `inline_code: unknown key ${k}.`;
+  if (typeof v.code_selector !== "string" || !v.code_selector.trim()) return "inline_code.code_selector is required.";
+  if (typeof v.submit_selector !== "string" || !v.submit_selector.trim()) return "inline_code.submit_selector is required.";
+  if (v.success_selector !== undefined && (typeof v.success_selector !== "string" || !v.success_selector.trim())) return "inline_code.success_selector must be a selector.";
+  return null;
+}
+
 
 export type AutomationPolicy = "manual" | "api" | "browser_permitted";
 export const AUTOMATION_POLICIES: AutomationPolicy[] = ["manual", "api", "browser_permitted"];
-export const API_PUBLISHERS = ["devto", "hashnode"] as const;
+export const API_PUBLISHERS = ["devto", "hashnode", "curlship"] as const;
 
 export interface SiteInput {
   name?: string;
   url?: string;
   login_url?: string;
+  /** The site's own account / "My listings" page, opened from the dashboard to see a listing. */
+  dashboard_url?: string;
   registration_url?: string;
   category?: string;
   priority?: string;
@@ -34,10 +48,63 @@ export interface SiteInput {
 const TEXT_FIELDS = ["name", "category", "priority", "relevance", "cost", "requirements", "notes", "accepts_lk", "account_status", "backlink_availability", "link_rel_evidence"] as const;
 const ACCOUNT_STATUSES = ["none", "registered", "pending_verification", "registration_unclear", "active", "suspended", "closed"];
 /** Tables holding rows for one site, children before parents. */
-export const SITE_TABLES = ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials"] as const;
+export const SITE_TABLES = ["backlink_discovery_candidates", "backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_credentials", "backlink_schedule_runs"] as const;
 const LINK_RELS = ["unknown", "dofollow", "nofollow", "none"];
 
 export class BacklinkRegistry {
+  private static async ensureExclusions() {
+    await execute(`CREATE TABLE IF NOT EXISTS backlink_excluded_domains (
+      domain TEXT PRIMARY KEY, reason TEXT NOT NULL, excluded_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+  }
+
+  /** Exclude recorded paid sites (marked, not deleted) and remember their domains so imports cannot restore them. */
+  static async purgePaidSites(actor: string) {
+    await this.ensureExclusions();
+    const sites = (await queryAll<{id:number;domain:string;cost:string|null}>(
+      "SELECT id,domain,cost FROM backlink_sites WHERE excluded_at IS NULL" )).filter(site => isPaidOnly(site.cost));
+    for (const site of sites) await this.exclude(site.id, "paid listing", actor);
+    return { removed: sites.length, domains: sites.map(site => site.domain) };
+  }
+
+  /**
+   * Take a website out of use for good. The site row, its content, publications
+   * and links stay as history; it is disabled, marked excluded and its domain is
+   * remembered so discovery and imports never add it again.
+   */
+  static async exclude(id: number, reason: string, actor: string) {
+    const site = await this.get(id);
+    await this.ensureExclusions();
+    const why = String(reason || "excluded").slice(0, 300);
+    await execute("INSERT OR REPLACE INTO backlink_excluded_domains (domain,reason) VALUES (?,?)", [site.domain, why]);
+    await execute("UPDATE backlink_sites SET enabled = 0, excluded_at = COALESCE(excluded_at, CURRENT_TIMESTAMP), excluded_reason = ?, automation_policy = 'manual' WHERE id = ?", [why, id]);
+    const hasBulk = await queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='backlink_bulk_items'");
+    if (hasBulk) await execute("UPDATE backlink_bulk_items SET status='removed',reason=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=?", [`Removed: ${why}`.slice(0, 700), id]);
+    await logActivity("backlink_site", id, "SITE_EXCLUDED", actor, { domain: site.domain, reason: why });
+  }
+
+  /**
+   * Bring an excluded website back: it is enabled again (automation stays
+   * manual until it is configured), its domain is no longer blocked for
+   * discovery and its policy review starts over. History is untouched.
+   */
+  static async reactivate(id: number, actor: string) {
+    const site = await this.get(id);
+    await this.ensureExclusions();
+    await execute("DELETE FROM backlink_excluded_domains WHERE domain = ?", [site.domain]);
+    await execute("UPDATE backlink_sites SET enabled = 1, excluded_at = NULL, excluded_reason = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
+    const reviews = await queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='backlink_autonomy_reviews'");
+    if (reviews) await execute("DELETE FROM backlink_autonomy_reviews WHERE site_id = ?", [id]);
+    await logActivity("backlink_site", id, "SITE_REACTIVATED", actor, { domain: site.domain, was: site.excluded_reason || null });
+    return this.get(id);
+  }
+
+  static async purgeBlockedSites(actor: string) {
+    const sites = await queryAll<{id:number;verdict_reason:string|null}>(`SELECT s.id,c.verdict_reason FROM backlink_sites s
+      JOIN backlink_discovery_candidates c ON c.site_id=s.id WHERE c.verdict='blocked'`);
+    for (const site of sites) await this.exclude(site.id, site.verdict_reason || 'Site check blocked automation', actor);
+    return { removed: sites.length };
+  }
+
   static async list() {
     return queryAll<any>(`
       SELECT s.*,
@@ -58,6 +125,12 @@ export class BacklinkRegistry {
     if (!input.name || !input.url) throw new BacklinkError("Website name and URL are required.");
     const url = normalizeUrl(input.url);
     const domain = domainOf(url);
+    await this.ensureExclusions();
+    const exclusion = await queryOne<{reason:string}>("SELECT reason FROM backlink_excluded_domains WHERE domain = ?", [domain]);
+    if (exclusion) {
+      throw new BacklinkError(`${domain} was excluded: ${exclusion.reason}.`, 409);
+    }
+    if (isPaidOnly(input.cost)) throw new BacklinkError(`${domain} requires payment and is excluded.`, 409);
     if (await queryOne("SELECT id FROM backlink_sites WHERE domain = ?", [domain])) {
       throw new BacklinkError(`${domain} is already registered.`, 409);
     }
@@ -71,6 +144,7 @@ export class BacklinkRegistry {
 
   static async update(id: number, input: SiteInput, actor: string, log = true) {
     await this.get(id);
+    if (isPaidOnly(input.cost)) throw new BacklinkError("Paid listings are excluded. Remove this website instead.", 409);
     const sets: string[] = [];
     const params: unknown[] = [];
     const put = (col: string, val: unknown) => { sets.push(`${col} = ?`); params.push(val); };
@@ -88,6 +162,13 @@ export class BacklinkRegistry {
     if (typeof input.link_rel_verified === "boolean") put("link_rel_verified", input.link_rel_verified ? 1 : 0);
     if (typeof input.url === "string") put("url", normalizeUrl(input.url));
     if (typeof input.login_url === "string") put("login_url", input.login_url ? normalizeUrl(input.login_url) : null);
+    if (typeof input.dashboard_url === "string") {
+      const site = await this.get(id);
+      const value = input.dashboard_url ? normalizeUrl(input.dashboard_url) : null;
+      const host = value ? new URL(value).hostname.replace(/^www./, "") : "";
+      if (value && host !== site.domain && !host.endsWith(`.${site.domain}`)) throw new BacklinkError(`The dashboard URL must be on ${site.domain}.`);
+      put("dashboard_url", value);
+    }
     if (typeof input.registration_url === "string") put("registration_url", input.registration_url ? normalizeUrl(input.registration_url) : null);
     if (typeof input.account_email === "string") put("account_email", input.account_email.trim().slice(0, 255) || null);
     if (typeof input.requires_approval === "boolean") put("requires_approval", input.requires_approval ? 1 : 0);
@@ -95,6 +176,7 @@ export class BacklinkRegistry {
     if (input.login_config !== undefined) put("login_config_json", input.login_config ? JSON.stringify(input.login_config) : null);
     if (input.publish_config !== undefined) put("publish_config_json", input.publish_config ? JSON.stringify(input.publish_config) : null);
     if (input.content_rules !== undefined) put("content_rules_json", input.content_rules ? JSON.stringify(input.content_rules) : null);
+    if (input.register_config) { const bad = inlineCodeProblem((input.register_config as any).inline_code); if (bad) throw new BacklinkError(bad); }
     if (input.register_config !== undefined) put("register_config_json", input.register_config ? JSON.stringify(input.register_config) : null);
 
     if (!sets.length) return this.get(id);
@@ -114,8 +196,17 @@ export class BacklinkRegistry {
     if (policy !== "manual" && !termsConfirmed) {
       throw new BacklinkError("Confirm that this site's terms allow automated publishing before enabling automation.");
     }
+    if (policy !== "manual") {
+      const candidate = await queryOne<{ verdict: string | null }>("SELECT verdict FROM backlink_discovery_candidates WHERE site_id = ?", [id]);
+      if (candidate && candidate.verdict !== "ready_to_map") {
+        throw new BacklinkError("The free-site finder has not cleared this site for form mapping. Recheck and resolve its current finding before enabling automation.", 409);
+      }
+    }
     if (policy === "api" && !API_PUBLISHERS.includes(publisher as any)) {
       throw new BacklinkError(`API automation needs a supported publisher: ${API_PUBLISHERS.join(", ")}.`);
+    }
+    if (policy === "api" && publisher === "curlship" && site.domain !== "curlship.com") {
+      throw new BacklinkError("The CurlShip publisher is only available for curlship.com.");
     }
     if (policy === "browser_permitted") {
       const cfg = site.publish_config_json ? JSON.parse(site.publish_config_json) : null;
@@ -156,7 +247,7 @@ export class BacklinkRegistry {
    * Import the researched opportunity sheet. Existing domains are updated, not
    * duplicated. Rows without a usable URL are reported back, never invented.
    */
-  static async importCsv(csv: string, actor: string) {
+  static async importCsv(csv: string, actor: string, skipExisting = false) {
     const rows = parseCsv(csv);
     if (rows.length < 2) throw new BacklinkError("CSV has no data rows.");
     const header = rows[0].map((h) => h.trim().toLowerCase());
@@ -187,10 +278,13 @@ export class BacklinkRegistry {
         link_rel_verified: verified && /(do|no)follow|no link/.test(relText),
         backlink_availability: /^no\b/i.test(cell(idx.backlink)) ? "no" : /^yes/i.test(cell(idx.backlink)) ? "yes" : "unknown",
       };
+      if (isPaidOnly(input.cost)) { result.skipped.push({ row: r + 1, reason: "paid listing excluded" }); continue; }
       try {
         const domain = domainOf(rawUrl);
         const existing = await queryOne<{ id: number }>("SELECT id FROM backlink_sites WHERE domain = ?", [domain]);
-        if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
+        if (existing && skipExisting) {
+          result.skipped.push({ row: r + 1, reason: "Domain already exists" });
+        } else if (existing) { await this.update(existing.id, input, actor, false); result.updated++; }
         else { await this.create(input, actor); result.created++; }
       } catch (e) {
         result.skipped.push({ row: r + 1, reason: (e as Error).message });

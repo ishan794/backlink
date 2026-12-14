@@ -9,6 +9,7 @@ data:
   PORT: "4000"
   DATABASE_PATH: /app/storage/marketing_engine.db
   BACKLINK_MODE: test
+  BACKLINK_DISCOVERY_ENABLED: "false"
   BACKLINK_BROWSER_PATH: /usr/bin/chromium
   BACKLINK_EGRESS_CHECK_URL: https://api.ipify.org?format=json
   BACKLINK_EXPECTED_EGRESS_IP: ""

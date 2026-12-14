@@ -1,4 +1,7 @@
+import { BacklinkBulk } from "./services/backlinks/bulk.js";
+import { ChromiumVerification } from "./services/backlinks/chromium-verification.js";
 import express from "express";
+import { PublicationIdentification } from "./services/backlinks/identification.js";
 import { timingSafeEqual } from "crypto";
 import helmet from "helmet";
 import morgan from "morgan";
@@ -8,6 +11,8 @@ import { getDb } from "./db/database.js";
 import apiRoutes from "./routes/api.js";
 import { upgradeDraftPosters } from "./services/poster-template-upgrade.js";
 import { BenefitsCampaigns } from "./services/benefits-campaigns.js";
+import { BacklinkSchedule } from "./services/backlinks/schedule.js";
+import { checkCandidates, runDiscoveryIfDue } from "./services/backlinks/discovery.js";
 
 const app = express();
 
@@ -45,6 +50,18 @@ app.use("/storage/posters", (req, res, next) => {
 }, express.static(CONFIG.POSTERS_DIR));
 app.use("/storage/raw_images", express.static(CONFIG.RAW_IMAGES_DIR));
 
+// Backlinks admin panel: its own strict CSP (scripts and styles from this
+// origin only, no framing). Reach it through an SSH tunnel; the page needs
+// the engine key for every API call.
+const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+app.use(["/backlinks-admin", "/backlinks-admin.html", "/backlinks-admin.js", "/backlinks-admin.css"], (_req, res, next) => {
+  res.setHeader("Content-Security-Policy", ADMIN_CSP);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Frame-Options", "DENY");
+  next();
+});
+app.get("/backlinks-admin", (_req, res) => res.sendFile(path.resolve(process.cwd(), "public", "backlinks-admin.html")));
+
 // Serve Admin Dashboard frontend
 app.use(express.static(path.resolve(process.cwd(), "public")));
 
@@ -81,6 +98,25 @@ async function bootstrap() {
       const draftTick = () => void BenefitsCampaigns.runDraftTick().catch(() => console.error('[Campaign] Automatic draft generation failed; inspect Gemini configuration and verified claims.'));
       draftTick();
       setInterval(draftTick, 60_000).unref();
+      // Weekly backlink ad schedule: checks every 10 minutes; makes an ad only
+      // when a slot is due and the weekly and per-site caps allow it.
+      const scheduleTick = () => void BacklinkSchedule.tick().catch((e) => console.error("[Backlinks] Schedule pass failed:", e instanceof Error ? e.message.split("\n")[0] : e));
+      setTimeout(scheduleTick, 30_000).unref();
+      setInterval(scheduleTick, 10 * 60_000).unref();
+      if (CONFIG.BACKLINK_DISCOVERY_ENABLED) {
+        const discoveryTick = () => void runDiscoveryIfDue().then((r) => { if (r?.added.length) return checkCandidates(r.added.map((s) => s.id), "SYSTEM_DISCOVERY"); }).catch((error) => console.error("[Backlinks] Free-site discovery failed:", error instanceof Error ? error.message : "Unknown error"));
+        setTimeout(discoveryTick, 15_000).unref();
+        setInterval(discoveryTick, 60 * 60_000).unref();
+      }
+      const bulkTick=()=>void BacklinkBulk.tick().catch(()=>console.error("[Backlinks] Bulk run failed; saved items will resume."));
+      setTimeout(bulkTick,10000).unref();
+      setInterval(bulkTick,5000).unref();
+      const verificationTick = () => void ChromiumVerification.runDue().catch(() => console.error("[Backlinks] Verification queue failed."));
+      setTimeout(verificationTick,120000).unref();
+      setInterval(verificationTick,3600000).unref();
+      const identificationTick = () => void PublicationIdentification.runDue().catch(() => console.error("[Backlinks] Identification pass failed."));
+      setTimeout(identificationTick, 45000).unref();
+      setInterval(identificationTick, 15 * 60000).unref();
       console.log(`=======================================================`);
       console.log(`🚀 TenderHub.lk Marketing Engine is running!`);
       console.log(`🌐 Admin Dashboard: http://localhost:${CONFIG.PORT}`);

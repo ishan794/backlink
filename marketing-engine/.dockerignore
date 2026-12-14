@@ -1,0 +1,10 @@
+.env*
+!.env.example
+node_modules
+dist
+storage
+test
+**/*.db
+**/*.sqlite*
+**/*.log
+.git

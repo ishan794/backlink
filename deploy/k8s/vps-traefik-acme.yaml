@@ -1,0 +1,13 @@
+# k3s Traefik: Let's Encrypt (HTTP-01 on port 80) for the remote MCP connector host.
+# Cluster-wide, so applied on its own:  kubectl apply -f deploy/k8s/vps-traefik-acme.yaml
+# Certificates are kept in Traefik's /data volume (re-issued if Traefik restarts).
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    additionalArguments:
+      - "--certificatesresolvers.le.acme.storage=/data/acme.json"
+      - "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web"
