@@ -73,10 +73,10 @@ test('monitor: follows rel attributes and redirect links exactly as served', () 
     <a href='https://tenderhub.lk/?utm_source=x' rel="noopener">TenderHub.lk</a>
     <a href="https://tenderhub.lk/tenders/a" rel="ugc nofollow">ugc</a>`;
   const links = findTenderHubLinks(html, 'https://example.lk/listing/1');
-  assert.equal(links.length, 3);
+  assert.equal(links.length, 2, 'unresolved redirects are not backlinks');
   assert.equal(links[0].classification, 'dofollow');
   assert.equal(links[0].anchor, 'TenderHub.lk');
-  assert.deepEqual(links.map((l) => l.classification).sort(), ['dofollow', 'nofollow', 'redirect']);
+  assert.deepEqual(links.map((l) => l.classification).sort(), ['dofollow', 'ugc']);
   assert.equal(findTenderHubLinks('<a href="https://nottenderhub.lk.evil.com">x</a>', 'https://a.lk').length, 0);
 });
 
@@ -307,6 +307,7 @@ test('monitor: a live followed link becomes LOST only after it was seen live', a
     const second = await runAsync(`
       const site=await reg.BacklinkRegistry.create({name:'Fixture',url:'${fx.base}/'},'t');
       await db.execute("INSERT INTO backlink_links (site_id,page_url,status,first_seen_at) VALUES (?,?,'LIVE','2026-01-01 00:00:00')",[site.id,'${fx.base}/listing']);
+      assert.equal((await monitor.BacklinkMonitor.check(1)).status,'PENDING');
       const l=await monitor.BacklinkMonitor.check(1);
       assert.equal(l.status,'LOST'); assert.ok(l.lost_at);
     `);
@@ -480,7 +481,7 @@ test('mcp: protocol handshake, tool list, argument validation and engine errors'
   assert.match(byId[6].result.content[0].text, /submit_selector is required/);
 });
 
-test('registry: deleting a site removes its credential, content, publications and links', () => {
+test('registry: removing a tracked site archives it and preserves related records', () => {
   ok(run(`
     const monitor=require('./dist/services/backlinks/monitor.js');
     const s=await reg.BacklinkRegistry.create({name:'Gone',url:'https://gone.lk/'},'t');
@@ -493,12 +494,12 @@ test('registry: deleting a site removes its credential, content, publications an
       await db.execute("INSERT INTO backlink_links (site_id, page_url, status) VALUES (?, ?, 'LIVE')",[id,'https://'+id+'.example/listing']);
     }
     await reg.BacklinkRegistry.remove(s.id,'t');
-    for (const t of reg.SITE_TABLES) {
-      const left=await db.queryOne('SELECT COUNT(*) AS n FROM '+t+' WHERE site_id = ?',[s.id]);
-      assert.equal(left.n,0,t);
+    assert.equal((await reg.BacklinkRegistry.get(s.id)).enabled,0);
+    for(const t of ['backlink_content','backlink_publications','backlink_links']){
+      assert.equal((await db.queryOne("SELECT count(*) n FROM "+t+" WHERE site_id=?",[s.id])).n,1,t);
     }
     const sum=await summary.backlinkSummary();
-    assert.equal(sum.content.generated,1); assert.equal(sum.links.live,1);
+    assert.equal(sum.content.generated,2); assert.equal(sum.links.tracked,2);
   `));
 });
 
@@ -545,7 +546,9 @@ test('admin panel: served with a strict CSP, API still needs the key', async () 
     const csp = page.headers.get('content-security-policy');
     assert.match(csp, /script-src 'self'/); assert.match(csp, /frame-ancestors 'none'/); assert.ok(!/unsafe-inline/.test(csp));
     const html = await page.text();
-    assert.match(html, /Gmail for verification emails/); assert.ok(!/<script>(?!<)/.test(html), 'no inline script');
+    assert.match(html,/backlinks-admin-advanced/);
+    const advanced=await (await fetch('http://127.0.0.1:'+port+'/backlinks-admin-advanced.html')).text();
+    assert.match(advanced, /Gmail for verification emails/); assert.ok(!/<script>(?!<)/.test(html), 'no inline script');
     assert.equal((await fetch(`http://127.0.0.1:${port}/backlinks-admin.js`)).status, 200);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`)).status, 403);
     const ok2 = await fetch(`http://127.0.0.1:${port}/api/v1/backlinks/mailboxes`, { headers: { 'x-marketing-key': KEY } });
@@ -673,7 +676,7 @@ test('daily posters: up to 3 ads a day, one website each, saved posters reused, 
     st=await S.status(mon);
     assert.deepEqual(st.eligible_sites.map(s=>s.id),[publicForm.id]);
     assert.equal(st.today_done,false);
-    assert.equal((await S.tick('t',false,mon)).made,0,'no extra slot was made');
+    assert.equal((await S.tick('t',false,mon)).made,1,'one open slot received a poster');
     assert.equal((await S.tick('t',false,mon)).made,0,'a subsequent pass leaves the batch alone');
     st=await S.status(mon);
     assert.deepEqual(st.today_posters.map(r=>r.status),['assigned','assigned','no_site']);
@@ -690,7 +693,7 @@ test('daily posters: up to 3 ads a day, one website each, saved posters reused, 
 
     // Pure counts.
     const k=sch.dailyCounts([{status:'assigned',site_id:1,poster_path:'a',publication_status:'PUBLISHED',live_url:'https://x'},{status:'assigned',site_id:2,poster_path:'b',publication_status:'SUBMITTED_PENDING_REVIEW'},{status:'no_site',poster_path:'c'}]);
-    assert.equal(k.live_verified,1); assert.equal(k.submitted_waiting_site,1); assert.equal(k.no_website,1); assert.equal(k.posters_generated,3);
+    assert.equal(k.live_verified,0); assert.equal(k.submitted_waiting_site,2); assert.equal(k.no_website,1); assert.equal(k.posters_generated,3);
     const pubs=require('./dist/services/backlinks/publishers.js');
     assert.equal(pubs.phoneIntl('777120156'),'+94 77 712 0156');
     assert.equal(pubs.phoneIntl('0777120156'),'+94 77 712 0156');
@@ -819,6 +822,12 @@ test('end to end: 3 ads go to 3 websites, one each, only after approval; the nex
       assert.equal(st.today_counts.submitted_waiting_site,3); assert.equal(st.today_counts.live_verified,0,'not live until the listing URL is verified');
       const rows=await db.queryAll("SELECT site_id, image_hash FROM backlink_daily_posters WHERE day_key='2026-12-04' ORDER BY slot");
       console.log('POSTERS '+JSON.stringify(rows.map(r=>({site:r.site_id,hash:r.image_hash}))));
+      // Advance the worker clock too. The daily quota is keyed to the actual send date.
+      const RealDate=Date;
+      global.Date=class extends RealDate {
+        constructor(...args){super(...(args.length?args:[RealDate.now()+3*86400000]));}
+        static now(){return RealDate.now()+3*86400000;}
+      };
       // Monday: the three are used (one listing each), so only directory 4 gets a poster.
       const mon=new Date('2026-12-07T05:30:00Z');
       await S.tick('t',false,mon);

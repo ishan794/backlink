@@ -361,9 +361,113 @@ export function migrateBacklinkSchema(db: Database) {
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
-  // Remove rows left behind by site deletions before cascades were explicit.
-  for (const table of ["backlink_links", "backlink_publications", "backlink_content", "backlink_verifications", "backlink_sessions", "backlink_schedule_runs", "backlink_discovery_candidates", "backlink_workflows"]) {
-    db.run(`DELETE FROM ${table} WHERE site_id NOT IN (SELECT id FROM backlink_sites)`);
+  // Additive upgrade. Never purge evidence or publications on startup.
+  const columns = new Set((db.exec("PRAGMA table_info(backlink_links)")[0]?.values || []).map(r => r[1]));
+  for (const [name, type] of Object.entries({
+    verified_at: "DATETIME", first_verified_at: "DATETIME", next_check_at: "DATETIME",
+    failures: "INTEGER NOT NULL DEFAULT 0", misses: "INTEGER NOT NULL DEFAULT 0",
+    canonical_url: "TEXT", evidence_json: "TEXT", indexability: "TEXT"
+  })) if (!columns.has(name)) db.run("ALTER TABLE backlink_links ADD COLUMN " + name + " " + type);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS backlink_check_history (
+      id INTEGER PRIMARY KEY, link_id INTEGER NOT NULL, checked_at DATETIME NOT NULL,
+      status TEXT NOT NULL, classification TEXT, http_status INTEGER, evidence_json TEXT,
+      error TEXT, recovered INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS idx_check_history_link ON backlink_check_history(link_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_check_time ON backlink_check_history(checked_at);
+    CREATE INDEX IF NOT EXISTS idx_check_due ON backlink_links(next_check_at,last_checked_at);
+    CREATE INDEX IF NOT EXISTS idx_links_site ON backlink_links(site_id,status);
+    CREATE INDEX IF NOT EXISTS idx_publications_site ON backlink_publications(site_id,mode,status);
+    CREATE INDEX IF NOT EXISTS idx_audit_entity_time ON audit_logs(entity_type,entity_id,created_at);
+    CREATE INDEX IF NOT EXISTS idx_discovery_stage ON backlink_discovery_candidates(stage,checked_at);
+    CREATE TABLE IF NOT EXISTS backlink_send_budget (
+      day TEXT NOT NULL, site_id INTEGER NOT NULL,publication_id INTEGER NOT NULL,
+      reserved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(day,site_id), UNIQUE(day,publication_id));
+    CREATE TABLE IF NOT EXISTS backlink_qualification (
+      site_id INTEGER PRIMARY KEY, domain TEXT NOT NULL, score INTEGER NOT NULL, decision TEXT NOT NULL,
+      reason TEXT NOT NULL, signals_json TEXT NOT NULL, source TEXT, checked_at DATETIME NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_qualification_queue ON backlink_qualification(decision,score DESC,site_id);
+    CREATE TABLE IF NOT EXISTS backlink_daily_metrics (
+      day TEXT PRIMARY KEY, metrics_json TEXT NOT NULL, updated_at DATETIME NOT NULL);
+    CREATE TABLE IF NOT EXISTS backlink_catalog_reviews (
+      domain TEXT PRIMARY KEY, source TEXT NOT NULL, url TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL,
+      first_seen DATETIME DEFAULT CURRENT_TIMESTAMP, evaluated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS idx_catalog_date ON backlink_catalog_reviews(evaluated_at);
+    CREATE TABLE IF NOT EXISTS backlink_source_runs (
+      id INTEGER PRIMARY KEY, source TEXT NOT NULL, bucket TEXT NOT NULL, started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      finished_at DATETIME, status TEXT NOT NULL, scanned INTEGER DEFAULT 0, added INTEGER DEFAULT 0, error TEXT, result_json TEXT,
+      UNIQUE(source,bucket));
+    CREATE TABLE IF NOT EXISTS backlink_alerts (
+      code TEXT PRIMARY KEY, message TEXT NOT NULL, opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      resolved_at DATETIME, last_sent_at DATETIME);
+    CREATE TABLE IF NOT EXISTS backlink_outreach (
+      site_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, draft TEXT NOT NULL, status TEXT DEFAULT 'review',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+  `);
+  if (!columns.has("verified_at")) {
+    db.run(`INSERT INTO backlink_check_history(link_id,checked_at,status,classification,http_status,evidence_json,error)
+      SELECT id,COALESCE(last_checked_at,created_at,CURRENT_TIMESTAMP),status,classification,http_status,
+        json_object('legacy',1,'href',target_href,'anchor',anchor_text,'rel',rel),last_error FROM backlink_links`);
+    db.run("UPDATE backlink_links SET first_verified_at=first_seen_at,verified_at=last_seen_at WHERE status='LIVE' AND classification IN ('dofollow','nofollow') AND (target_href LIKE 'https://tenderhub.lk/%' OR target_href LIKE 'https://www.tenderhub.lk/%')");
+    // Carry forward today's sends when upgrading mid-day, before enforcing the cap.
+    db.run(`INSERT OR IGNORE INTO backlink_send_budget(day,site_id,publication_id,reserved_at)
+      SELECT date(a.created_at,'+330 minutes'),p.site_id,p.id,a.created_at FROM audit_logs a
+      JOIN backlink_publications p ON p.id=CAST(a.entity_id AS INTEGER)
+      WHERE a.entity_type='backlink_publication' AND a.action='PUBLICATION_SUBMITTED' AND p.mode='live'
+      AND date(a.created_at,'+330 minutes')=date('now','+330 minutes')`);
+    db.run("UPDATE backlink_links SET status='PENDING', next_check_at=CURRENT_TIMESTAMP WHERE status='LIVE'");
   }
-  db.run("DELETE FROM backlink_credentials WHERE site_id IS NOT NULL AND site_id NOT IN (SELECT id FROM backlink_sites)");
+
+  // 2.2.0 brand mention tracker: what each listing page shows about the brand (yes / no only).
+  const linkCols = new Set((db.exec("PRAGMA table_info(backlink_links)")[0]?.values || []).map(r => r[1]));
+  for (const [name, type] of Object.entries({
+    brand_mentions: "INTEGER", anchor_type: "TEXT", nap_json: "TEXT", brand_context: "TEXT", brand_checked_at: "DATETIME"
+  })) if (!linkCols.has(name)) db.run("ALTER TABLE backlink_links ADD COLUMN " + name + " " + type);
+
+  // 2.2.0 AI visibility tracker: questions, engines (API key sealed), runs and every answer.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS backlink_ai_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0, weekday VARCHAR(3) NOT NULL DEFAULT 'mon',
+      hour INTEGER NOT NULL DEFAULT 9, monthly_call_cap INTEGER NOT NULL DEFAULT 400, competitors_json TEXT NOT NULL DEFAULT '[]',
+      updated_by VARCHAR(128), updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    INSERT OR IGNORE INTO backlink_ai_settings (id) VALUES (1);
+    CREATE TABLE IF NOT EXISTS backlink_ai_engines (
+      engine VARCHAR(16) PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, model VARCHAR(80), secret_cipher TEXT, key_hint VARCHAR(16),
+      status VARCHAR(16) NOT NULL DEFAULT 'not_set', last_error TEXT, last_ok_at DATETIME, updated_by VARCHAR(128), updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS backlink_ai_prompts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE, lang VARCHAR(4) NOT NULL DEFAULT 'en', topic VARCHAR(40),
+      enabled INTEGER NOT NULL DEFAULT 1, created_by VARCHAR(128), created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS backlink_ai_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, week_key VARCHAR(10), source VARCHAR(12) NOT NULL, actor VARCHAR(128),
+      status VARCHAR(12) NOT NULL DEFAULT 'running', total INTEGER NOT NULL DEFAULT 0, started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      finished_at DATETIME, summary_json TEXT);
+    CREATE TABLE IF NOT EXISTS backlink_ai_answers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, prompt_id INTEGER NOT NULL, engine VARCHAR(16) NOT NULL, model VARCHAR(80),
+      status VARCHAR(12) NOT NULL DEFAULT 'queued', mentioned INTEGER, cited INTEGER, mention_offset INTEGER, citation_rank INTEGER,
+      citations_json TEXT, competitors_json TEXT, excerpt TEXT, answer_text TEXT, error TEXT, latency_ms INTEGER, asked_at DATETIME,
+      UNIQUE (run_id, prompt_id, engine));
+    CREATE INDEX IF NOT EXISTS idx_ai_answers_run ON backlink_ai_answers(run_id, status);
+    CREATE INDEX IF NOT EXISTS idx_ai_answers_asked ON backlink_ai_answers(asked_at);
+  `);
+
+  // 2.3.0 second brand beside TenderHub. Rows without a brand are TenderHub, so nothing existing changes.
+  const contentCols = new Set((db.exec("PRAGMA table_info(backlink_content)")[0]?.values || []).map(r => r[1]));
+  if (!contentCols.has("brand")) db.run("ALTER TABLE backlink_content ADD COLUMN brand VARCHAR(24) NOT NULL DEFAULT 'tenderhub'");
+  if (!linkCols.has("brand")) db.run("ALTER TABLE backlink_links ADD COLUMN brand VARCHAR(24) NOT NULL DEFAULT 'tenderhub'");
+  db.run(`
+    CREATE TABLE IF NOT EXISTS backlink_brand_settings (
+      brand VARCHAR(24) PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, daily_limit INTEGER NOT NULL DEFAULT 1, contact_email VARCHAR(200),
+      updated_by VARCHAR(128), updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS backlink_brand_sites (
+      brand VARCHAR(24) NOT NULL, site_id INTEGER NOT NULL, state VARCHAR(20) NOT NULL DEFAULT 'waiting', reason TEXT,
+      publish_config_json TEXT, custom_mapping INTEGER NOT NULL DEFAULT 0, content_id INTEGER, publication_id INTEGER,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (brand, site_id));
+    CREATE INDEX IF NOT EXISTS idx_content_brand ON backlink_content(brand, site_id);
+    CREATE TABLE IF NOT EXISTS backlink_brands (
+      brand VARCHAR(24) PRIMARY KEY, name VARCHAR(80) NOT NULL, home VARCHAR(255) NOT NULL, host VARCHAR(255) NOT NULL UNIQUE,
+      profile_json TEXT, facts_json TEXT, keywords_json TEXT, source_json TEXT, status VARCHAR(12) NOT NULL DEFAULT 'draft',
+      created_by VARCHAR(128), confirmed_by VARCHAR(128), updated_by VARCHAR(128),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+  `);
+
 }

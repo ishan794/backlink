@@ -1,3 +1,4 @@
+import { linkCounts } from "./monitor.js";
 import { queryAll, queryOne } from "../../db/database.js";
 import { BacklinkSchedule, colombo } from "./schedule.js";
 import { PosterLibrary } from "./posters.js";
@@ -63,11 +64,9 @@ export async function backlinkOverview() {
   });
   const count = (st: SiteState) => rows.filter((r) => r.state === st).length;
 
-  const links = await queryOne<any>(`SELECT SUM(status = 'LIVE') AS live, SUM(status = 'LIVE' AND rel LIKE '%nofollow%') AS nofollow,
-      SUM(status = 'UNVERIFIABLE') AS unverifiable, SUM(status = 'LOST') AS lost, SUM(status = 'MENTION') AS mention, SUM(status = 'EXPIRED') AS expired,
-      SUM(status = 'NOT_FOUND') AS no_link FROM backlink_links`);
-  const pubs = await queryOne<any>(`SELECT SUM(status IN ('FAILED','FAILED_VERIFICATION')) AS failed, SUM(status IN (${PENDING.map(() => "?").join(",")})) AS pending
-    FROM backlink_publications WHERE mode = 'live'`, PENDING);
+  const links = await linkCounts();
+  const pubs = await queryOne<any>(`SELECT SUM(status IN ('FAILED','FAILED_VERIFICATION')) AS failed, SUM(status='SUBMITTED_PENDING_REVIEW') AS pending
+    FROM backlink_publications WHERE mode = 'live'`);
   const refused = (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM backlink_schedule_runs WHERE detail LIKE 'Not submitted:%'"))?.n || 0;
   const blockedQueue = (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM backlink_publications WHERE status = 'CANCELLED' AND last_error LIKE '%accepts one listing%'"))?.n || 0;
   const verificationQueue = await queryAll<any>(`SELECT l.id, l.page_url, l.status, l.last_error, l.last_checked_at, s.domain FROM backlink_links l
@@ -83,9 +82,9 @@ export async function backlinkOverview() {
       discovered_websites: rows.length, available: count("available"), used: count("live") + count("pending"),
       pending_submissions: pubs?.pending || 0,
       waiting_approval: (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM backlink_schedule_runs WHERE status = 'pending_approval'"))?.n || 0,
-      live_backlinks: links?.live || 0, live_nofollow: links?.nofollow || 0, failed_submissions: pubs?.failed || 0,
+      tracked_listings: links.tracked, direct_backlinks: links.direct, redirect_backlinks: links.redirect, live_dofollow: links.dofollow, live_ugc: links.ugc, live_sponsored: links.sponsored, javascript_links: links.javascript, pending_verification: links.pending, live_backlinks: links?.live || 0, live_nofollow: links?.nofollow || 0, failed_submissions: pubs?.failed || 0,
       manual_attention: count("manual_action"), needs_review: count("needs_review"), awaiting_staff: count("awaiting_staff"), excluded: count("excluded"),
-      unverifiable_links: links?.unverifiable || 0, lost_links: links?.lost || 0, text_mentions: links?.mention || 0, expired_listings: links?.expired || 0, pages_without_link: links?.no_link || 0,
+      unverifiable_links: links?.unverifiable || 0, lost_links: links?.lost || 0, text_mentions: links?.mention || 0, expired_listings: links?.expired || 0, pages_without_link: links?.not_found || 0,
     },
     states: Object.fromEntries(["available", "awaiting_staff", "pending", "live", "failed", "manual_action", "needs_review", "not_automated", "disabled", "excluded"].map((st) => [st, count(st as SiteState)])),
     duplicate_prevention: {

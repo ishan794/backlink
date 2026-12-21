@@ -43,6 +43,7 @@ async function exercise(databasePath) {
   let calls = 0;
   const probed = [];
   axios.get = async (url, options) => {
+    if(url.endsWith('/robots.txt'))return {status:404,data:''};
     // Liveness check of a candidate website before it is added.
     if (url !== 'https://submitmystartup.com/api/v1/directories.json') {
       probed.push(url);

@@ -1,5 +1,13 @@
 import { queryAll, queryOne, execute } from "../../db/database.js";
-import { BacklinkError, domainOf, isPaidOnly, logActivity, normalizeUrl, sqlNow } from "./common.js";
+import { assertPublicSiteUrl, BacklinkError, domainOf, isPaidOnly, logActivity, normalizeUrl, sqlNow } from "./common.js";
+
+/** A web address the engine may later open: valid http(s) and a public host. */
+const siteUrl = (value: string) => assertPublicSiteUrl(normalizeUrl(value));
+/** Login / publish / register settings may name a page to open: the same rule applies. */
+const checkConfigUrl = (config: unknown) => {
+  const url = (config as any)?.url;
+  if (typeof url === "string" && url.trim()) siteUrl(url);
+};
 
 /** Check an inline_code block; returns the problem or null. */
 export function inlineCodeProblem(v: any): string | null {
@@ -122,8 +130,8 @@ export class BacklinkRegistry {
   }
 
   static async create(input: SiteInput, actor: string) {
-    if (!input.name || !input.url) throw new BacklinkError("Website name and URL are required.");
-    const url = normalizeUrl(input.url);
+    if (typeof input.name !== "string" || typeof input.url !== "string" || !input.name.trim() || !input.url.trim()) throw new BacklinkError("Website name and URL are required.");
+    const url = siteUrl(input.url);
     const domain = domainOf(url);
     await this.ensureExclusions();
     const exclusion = await queryOne<{reason:string}>("SELECT reason FROM backlink_excluded_domains WHERE domain = ?", [domain]);
@@ -149,8 +157,10 @@ export class BacklinkRegistry {
     const params: unknown[] = [];
     const put = (col: string, val: unknown) => { sets.push(`${col} = ?`); params.push(val); };
 
+    if (typeof input.name === "string" && !input.name.trim()) throw new BacklinkError("The website name cannot be empty.");
     for (const f of TEXT_FIELDS) {
-      if (typeof input[f] === "string") put(f, (input[f] as string).trim().slice(0, 2000));
+      // The name is a label (160 characters, as on create); other text fields hold notes.
+      if (typeof input[f] === "string") put(f, (input[f] as string).trim().slice(0, f === "name" ? 160 : 2000));
     }
     if (input.account_status !== undefined && !ACCOUNT_STATUSES.includes(input.account_status)) {
       throw new BacklinkError(`account_status must be one of ${ACCOUNT_STATUSES.join(", ")}.`);
@@ -160,16 +170,31 @@ export class BacklinkRegistry {
       put("link_rel", input.link_rel);
     }
     if (typeof input.link_rel_verified === "boolean") put("link_rel_verified", input.link_rel_verified ? 1 : 0);
-    if (typeof input.url === "string") put("url", normalizeUrl(input.url));
-    if (typeof input.login_url === "string") put("login_url", input.login_url ? normalizeUrl(input.login_url) : null);
+    if (typeof input.url === "string") {
+      if (!input.url.trim()) throw new BacklinkError("The website URL cannot be empty.");
+      const url = siteUrl(input.url);
+      const domain = domainOf(url);
+      const current = await this.get(id);
+      // The domain identifies the site (duplicates, exclusions, link checks): keep it in step with the URL.
+      if (domain !== current.domain) {
+        await this.ensureExclusions();
+        const exclusion = await queryOne<{ reason: string }>("SELECT reason FROM backlink_excluded_domains WHERE domain = ?", [domain]);
+        if (exclusion) throw new BacklinkError(`${domain} was excluded: ${exclusion.reason}.`, 409);
+        if (await queryOne("SELECT id FROM backlink_sites WHERE domain = ? AND id <> ?", [domain, id])) throw new BacklinkError(`${domain} is already registered.`, 409);
+        put("domain", domain);
+      }
+      put("url", url);
+    }
+    if (typeof input.login_url === "string") put("login_url", input.login_url ? siteUrl(input.login_url) : null);
     if (typeof input.dashboard_url === "string") {
       const site = await this.get(id);
-      const value = input.dashboard_url ? normalizeUrl(input.dashboard_url) : null;
+      const value = input.dashboard_url ? siteUrl(input.dashboard_url) : null;
       const host = value ? new URL(value).hostname.replace(/^www./, "") : "";
       if (value && host !== site.domain && !host.endsWith(`.${site.domain}`)) throw new BacklinkError(`The dashboard URL must be on ${site.domain}.`);
       put("dashboard_url", value);
     }
-    if (typeof input.registration_url === "string") put("registration_url", input.registration_url ? normalizeUrl(input.registration_url) : null);
+    if (typeof input.registration_url === "string") put("registration_url", input.registration_url ? siteUrl(input.registration_url) : null);
+    for (const config of [input.login_config, input.publish_config, input.register_config]) checkConfigUrl(config);
     if (typeof input.account_email === "string") put("account_email", input.account_email.trim().slice(0, 255) || null);
     if (typeof input.requires_approval === "boolean") put("requires_approval", input.requires_approval ? 1 : 0);
     if (typeof input.enabled === "boolean") put("enabled", input.enabled ? 1 : 0);
@@ -236,6 +261,10 @@ export class BacklinkRegistry {
 
   static async remove(id: number, actor: string) {
     const site = await this.get(id);
+    if (await queryOne("SELECT id FROM backlink_links WHERE site_id=? UNION ALL SELECT id FROM backlink_publications WHERE site_id=? AND mode='live' LIMIT 1",[id,id])) {
+      await this.exclude(id,"Archived by staff. Listing history retained.",actor);
+      return;
+    }
     // SQLite foreign keys are not enforced here, so dependent rows are removed
     // explicitly (children first) instead of relying on ON DELETE CASCADE.
     for (const table of SITE_TABLES) await execute(`DELETE FROM ${table} WHERE site_id = ?`, [id]);

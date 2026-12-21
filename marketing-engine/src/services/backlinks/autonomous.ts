@@ -1,4 +1,11 @@
+import { brandActive, brandFor, brandGone, DEFAULT_BRAND, isBrandTarget, namesOtherBrand } from "./brands.js";
+import { ensureBrands } from "./brand-store.js";
 import fs from "fs";
+import initSqlJs from "sql.js";
+import { policyHold } from "./qualification.js";
+import { discoverSearch,dailyAdvice } from "./intelligence.js";
+import { recordDay,watchdog } from "./growth.js";
+import { atomicBatch } from "../../db/database.js";
 import path from "path";
 import { queryAll, queryOne, execute, saveDatabase } from "../../db/database.js";
 import { CONFIG } from "../../config/env.js";
@@ -65,8 +72,13 @@ export function relevance(site: { domain?: string; name?: string; category?: str
 let tablesReady = false;
 let cache: { at: number; stopped: boolean; active: boolean } = { at: 0, stopped: false, active: false };
 
-export async function ensureAutonomyTables() {
-  if (tablesReady) return;
+let preparing:Promise<void>|undefined;
+export async function ensureAutonomyTables(){
+  if(tablesReady)return;
+  preparing ??= prepareTables().finally(()=>{preparing=undefined;});
+  await preparing;
+}
+async function prepareTables() {
   await execute(`CREATE TABLE IF NOT EXISTS backlink_autonomy (
     id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0, authorized_by TEXT, authorized_at DATETIME, policy_version TEXT,
     emergency_stop INTEGER NOT NULL DEFAULT 0, stop_reason TEXT, stopped_by TEXT, stopped_at DATETIME, settings_json TEXT,
@@ -85,7 +97,13 @@ export async function ensureAutonomyTables() {
   // marked running at start-up was cut off by a restart.
   await execute("UPDATE backlink_autonomy_runs SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP, errors_json = '[\"Interrupted by an engine restart; the next cycle continues.\"]' WHERE status = 'running'");
   // ...and its lease belonged to the old process: free it instead of waiting 45 minutes.
-  await execute("DELETE FROM backlink_job_locks WHERE name = 'autonomy' AND holder NOT LIKE ?", [`%:${process.pid}:%`]).catch(() => undefined);
+  // This store is single-writer. Container PIDs may be reused after a restart.
+  await atomicBatch([
+    ["DELETE FROM backlink_job_locks WHERE name='autonomy'"],
+    ["UPDATE backlink_source_runs SET status='interrupted',finished_at=CURRENT_TIMESTAMP WHERE status='running'"],
+    ["UPDATE backlink_discovery_runs SET status='failed',error='Interrupted before completion',finished_at=CURRENT_TIMESTAMP WHERE status='running' AND started_at<datetime('now','-1 hour')"],
+    ["UPDATE backlink_publications SET status='NEEDS_REVIEW',last_error='Stale publication claim. Verify before retry.',updated_at=CURRENT_TIMESTAMP WHERE status='PUBLISHING' AND (claimed_at IS NULL OR claimed_at<datetime('now','-15 minutes'))"]
+  ]);
   tablesReady = true;
 }
 
@@ -135,11 +153,11 @@ export class Autonomy {
 
   /** Cached for hot paths (worker, schedule); refreshed at most every 15 s. */
   static async stopped() {
-    if (Date.now() - cache.at > 15_000) await this.state().catch(() => undefined);
+    if (Date.now() - cache.at > 15_000) try { await this.state(); } catch { return true; }
     return cache.stopped;
   }
   static async active() {
-    if (Date.now() - cache.at > 15_000) await this.state().catch(() => undefined);
+    if (Date.now() - cache.at > 15_000) try { await this.state(); } catch { return false; }
     return cache.active;
   }
 
@@ -192,6 +210,18 @@ export class Autonomy {
   /** Content checks the policy runs before it approves an ad (accurate TenderHub details only). */
   static contentProblems(content: any): string[] {
     const p: string[] = [];
+    const brand = brandFor(content?.brand);
+    if (brandGone(content?.brand) || !brandActive(brand)) return ["the website this post was written for is not in use"];
+    if (brand.key !== DEFAULT_BRAND) {
+      // The same checks for a second brand: its own website and its own name.
+      if (!isBrandTarget(brand, content?.target_url)) p.push(`link does not point to ${brand.home}`);
+      if (String(content?.title || "").trim().length < 10) p.push("title is too short");
+      if (String(content?.description || "").trim().length < 40) p.push("description is too short");
+      if (!brand.mention.test(`${content?.title} ${content?.description}`)) p.push(`text does not name ${brand.name}`);
+      if (/tenderhub/i.test(`${content?.title} ${content?.description}`) || namesOtherBrand(brand, `${content?.title} ${content?.description}`)) p.push("text names another brand");
+      if (/\{\{|\}\}|lorem ipsum|\bTODO\b|\[(?:name|company|phone)\]/i.test(`${content?.title} ${content?.description}`)) p.push("text has a placeholder");
+      return p;
+    }
     if (!/^https:\/\/(www\.)?tenderhub\.lk(\/|$)/.test(String(content?.target_url || ""))) p.push("link does not point to https://tenderhub.lk");
     if (String(content?.title || "").trim().length < 10) p.push("title is too short");
     if (String(content?.description || "").trim().length < 40) p.push("description is too short");
@@ -207,6 +237,7 @@ export class Autonomy {
   static async approveIfAllowed(contentId: number, site: any): Promise<{ approved: boolean; reason: string }> {
     const s = await this.state();
     if (!s.active) return { approved: false, reason: "Autonomous operation is off." };
+    await ensureBrands();
     const content = await BacklinkContent.get(contentId);
     if (content.status !== "PENDING_APPROVAL") return { approved: content.status === "APPROVED", reason: `Content is ${content.status}.` };
     if (site.excluded_at || !site.enabled) return { approved: false, reason: "Website is excluded or disabled." };
@@ -234,8 +265,11 @@ export class Autonomy {
     if (/\b(travel|tour|tours|hotel|hotels|holiday|villa|resort|booking)\b/i.test(`${site.name} ${site.category || ""}`)) return { action: "skip", reason: "Not relevant: travel website." };
     const rel = relevance(site);
     if (!rel.ok) return { action: "skip", reason: rel.reason };
+    if (/partner|resource|outreach/i.test(site.category||"")) return {action:"skip",reason:"Editorial approval required. Review the outreach draft."};
     if (["needs_human", "blocked"].includes(site.login_status)) return { action: "skip", reason: "Sign-in needs a person (security check)." };
     if (site.challenge_status && !["none", "unknown", "clear", null].includes(site.challenge_status)) return { action: "skip", reason: `Security check on the website (${site.challenge_status}); never bypassed.` };
+    const hold=policyHold({...site,terms_flags:cand?.terms_flags});
+    if(hold)return {action:"skip",reason:hold};
     if (!cand?.verdict) return { action: "check", reason: "Not checked yet." };
     const why = String(cand.verdict_reason || "");
     if (cand.verdict === "blocked") return { action: "skip", reason: why || "Automatic check blocked it." };
@@ -260,13 +294,14 @@ export class Autonomy {
     return queryAll<any>(`SELECT s.*, c.verdict, c.verdict_reason, c.terms_flags FROM backlink_sites s
       LEFT JOIN backlink_discovery_candidates c ON c.site_id = s.id
       LEFT JOIN backlink_autonomy_reviews r ON r.site_id = s.id
+      LEFT JOIN backlink_qualification q ON q.site_id=s.id
       WHERE s.enabled = 1 AND s.excluded_at IS NULL AND COALESCE(s.automation_policy, 'manual') NOT IN ('browser_permitted','api')
         AND c.verdict IS NOT NULL AND (r.site_id IS NULL OR r.next_review_at <= ? OR r.policy_version != ?)
-      ORDER BY (s.domain LIKE '%.lk') DESC, (c.verdict = 'ready_to_map') DESC, COALESCE(s.priority, 'Z'), s.id LIMIT ?`, [sqlNow(), POLICY_VERSION, limit]);
+      ORDER BY (s.domain LIKE '%.lk') DESC, (c.verdict = 'ready_to_map') DESC, COALESCE(q.score,0) DESC, COALESCE(s.priority, 'Z'), s.id LIMIT ?`, [sqlNow(), POLICY_VERSION, limit]);
   }
 
   static async hasListing(siteId: number) {
-    return !!await queryOne("SELECT id FROM backlink_publications WHERE site_id = ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW','QUEUED','AWAITING_MANUAL') LIMIT 1", [siteId])
+    return !!await queryOne("SELECT id FROM backlink_publications WHERE site_id = ? AND mode = 'live' AND status IN ('PUBLISHED','SUBMITTED_PENDING_REVIEW','PUBLISHING','NEEDS_REVIEW','QUEUED','RETRY','NEEDS_HUMAN','AWAITING_MANUAL') LIMIT 1", [siteId])
       || !!await queryOne("SELECT id FROM backlink_links WHERE site_id = ? LIMIT 1", [siteId]);
   }
 
@@ -294,6 +329,7 @@ export class Autonomy {
    */
   static async configure(siteId: number, actor = AUTONOMY_ACTOR): Promise<{ site_id: number; decision: string; reason: string }> {
     const s = await this.state();
+    if(!s.active || s.emergency_stop)return {site_id:siteId,decision:"skipped",reason:"Autonomous authorization required."};
     const site = await BacklinkRegistry.get(siteId);
     const cand = await queryOne<any>("SELECT verdict, verdict_reason, terms_flags FROM backlink_discovery_candidates WHERE site_id = ?", [siteId]);
     const d = this.evaluate(site, cand, await this.hasListing(siteId), s.settings);
@@ -313,6 +349,7 @@ export class Autonomy {
       if (flags.includes(f)) return done("skipped", `Terms flag "${f}": not automated.`);
     }
 
+    if(site.publish_config_json)return done("skipped","Existing mapping requires staff review. Preserved without changes.");
     const pages = [site.registration_url, site.url].filter(Boolean) as string[];
     if (d.action === "find_form") for (const p of SUBMIT_PATHS.slice(0, 4)) pages.push(new URL(p, site.url).toString());
     let mapping: { config?: FormConfig; error?: string } | null = null;
@@ -320,7 +357,9 @@ export class Autonomy {
     const tried: string[] = [];
     for (const page of [...new Set(pages)]) {
       tried.push(page.replace(/^https?:\/\//, ""));
-      const form: any = await inspectForm(siteId, page, actor).catch((e) => ({ error: (e as Error).message }));
+      const form: any = await inspectForm(siteId, page, actor,true).catch((e) => ({ error: (e as Error).message }));
+      if(form.http_status && form.http_status!==200)return done("skipped","Submission page unavailable. Review access and rate limits.");
+      if(form.error && /robots|rate limit|HTTP 429|ERR_FAILED|ERR_BLOCKED/i.test(form.error))return done("skipped","Public access unavailable. Check robots policy and submission rules.");
       if (form.error) { lastError = `Page could not be read: ${String(form.error).slice(0, 120)}`; continue; }
       if (form.challenge && form.challenge !== "none") return done("skipped", `Security check (${form.challenge}) on ${page}; never bypassed.`);
       if (/(?:quick|security|spam|human) (?:check|question)|what is \d+\s*[+×x*\-]\s*\d+/i.test(form.text || "")) return done("skipped", "Anti-spam question on the form; needs a person.");
@@ -331,13 +370,18 @@ export class Autonomy {
       lastError = mapping.error || lastError;
     }
     if (!mapping?.config) return done("skipped", lastError);
-    if (d.action === "find_form") {
-      // A submit page found on a common path: read its terms before using it.
-      const terms: any = await readSitePage(siteId, undefined, actor).catch(() => null);
-      const tf = (terms?.flags || []).map((f: any) => f.flag);
-      for (const f of ["forbids_automation", "captcha", "badge_or_reciprocal", "account_required"]) if (tf.includes(f)) return done("skipped", `Terms flag "${f}": not automated.`);
-      if (terms?.challenge && terms.challenge !== "none") return done("skipped", `Security check (${terms.challenge}); never bypassed.`);
-    }
+    // Positive evidence is required. Absence of a detected ban is not permission.
+    const terms=await readSitePage(siteId,undefined,actor,true).catch(()=>null);
+    if(!terms?.url || terms.http_status!==200 || terms.challenge!=="none" || !terms.text ||
+       !/\b(?:terms (?:of|and)|acceptable use|submission (?:policy|guidelines)|user agreement)\b/i.test(terms.text))
+      return done("skipped","No readable terms. Staff must confirm submission permission.");
+    if(terms.flags.some(f=>["forbids_automation","captcha","paid","account_required","badge_or_reciprocal"].includes(f.flag)))
+      return done("skipped","Terms or access restrictions require staff review.");
+    if(!/\b(?:automated submissions?|automated listings?|automated posting) (?:are |is )?(?:allowed|permitted|welcome)\b/i.test(terms.text))
+      return done("skipped","Terms do not explicitly permit automated submission. Staff approval required.");
+    if(new URL(mapping.config.url).origin!==new URL(site.url).origin)
+      return done("skipped","Form leaves the approved website.");
+    Object.assign((mapping.config as any).auto_configured,{terms_url:terms.url});
     const cfg = mapping.config;
     // Contact fields come only from the owner's saved shared identity; nothing is made up.
     if (requiresSiteCredential({ automation_policy: "browser_permitted", publish_config_json: JSON.stringify(cfg) })) {
@@ -351,7 +395,7 @@ export class Autonomy {
     if (cand?.verdict !== "ready_to_map") {
       await execute("UPDATE backlink_discovery_candidates SET verdict = 'ready_to_map', verdict_reason = ? WHERE site_id = ?", [`Autonomy found the public submission form at ${cfg.url}; terms read, no blocking flag.`, siteId]);
     }
-    await BacklinkRegistry.setAutomationPolicy(siteId, "browser_permitted" as any, undefined, true, `policy:${POLICY_VERSION}`);
+    await execute("UPDATE backlink_sites SET first_live_approved_at=NULL,first_live_approved_by=NULL WHERE id=?",[siteId]);
     let testPub = 0;
     const undo = async (why: string) => {
       if (testPub) await execute("UPDATE backlink_publications SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('QUEUED','RETRY')", [testPub]);
@@ -360,6 +404,8 @@ export class Autonomy {
       return done("skipped", why);
     };
 
+    try {
+    await BacklinkRegistry.setAutomationPolicy(siteId,"browser_permitted",undefined,true,`policy:${POLICY_VERSION}`);
     // Test fill: a policy-approved post, filled into the form, never submitted.
     const poster = await PosterLibrary.pickFor(siteId, "portrait").catch(() => null);
     const post = await BacklinkContent.generate(siteId, { kind: "company_profile", ...(poster ? { posterPath: poster.poster_path } : {}) }, actor);
@@ -376,9 +422,11 @@ export class Autonomy {
     if (after?.status !== "DRY_RUN" || !after?.artifact_path || /manual site|not found|missing|did not appear|refused/i.test(String(after?.last_error || ""))) {
       return undo(`Test fill did not complete: ${String(after?.last_error || after?.status || "no screenshot").slice(0, 200)}`);
     }
+    if(!(await this.state()).active)return undo("Authorization changed during test fill.");
     await execute("UPDATE backlink_sites SET first_live_approved_by = ?, first_live_approved_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       [`policy:${POLICY_VERSION} (authorized by ${s.authorized_by}; test fill #${pub.id})`, sqlNow(), siteId]);
     return done("configured", `Public form mapped (${Object.keys(cfg.fields).length} fields) and test-filled (#${pub.id}); automation on by policy.`);
+    }catch{return undo("Setup failed. Automation reverted to manual. Verify mapping before retry.");}
   }
 
   // ---- the 24/7 loop ------------------------------------------------------
@@ -403,6 +451,7 @@ export class Autonomy {
     const holder = `${actor}:${process.pid}:${Date.now()}`;
     if (!await JobLock.acquire("autonomy", holder, 45 * 60_000)) return { skipped: "Another cycle holds the lock." };
     this.running = true;
+    try {
     const runId = (await execute("INSERT INTO backlink_autonomy_runs (status) VALUES ('running')")).lastInsertRowid;
     const steps: Record<string, unknown> = {};
     const errors: string[] = [];
@@ -413,13 +462,15 @@ export class Autonomy {
     try {
       await step("backup", () => this.dailyBackup());
       if (CONFIG.BACKLINK_DISCOVERY_ENABLED) {
+        await step("search",()=>discoverSearch());
+        await step("catalog",async()=>{const r=await runDiscoveryIfDue();return {added:r?.added.length||0,scanned:r?.scanned||0};});
         await step("discovery", async () => {
-          const cat = await runDiscoveryIfDue();
+
           const staff = await DiscoverySources.process(actor, 10);
-          return { catalog_added: cat?.added?.length ?? 0, staff_added: (staff as any)?.added?.length ?? 0 };
+          return { staff_added: (staff as any)?.added?.length ?? 0 };
         });
       }
-      const busy = await this.browserBusy();
+      const busy = await step("browser_check",()=>this.browserBusy().then(v=>v||"")) ?? "browser state unavailable";
       if (busy) steps.browser = `skipped browser steps: ${busy}`;
       else {
         await step("check_candidates", async () => {
@@ -455,20 +506,26 @@ export class Autonomy {
       // submits approved ads (policy approval happens when the ad is made).
       const { BacklinkSchedule } = await import("./schedule.js");
       await step("schedule", () => BacklinkSchedule.tick(actor));
-      await step("link_checks", async () => { const r = await BacklinkMonitor.runDue(25, 24); return { checked: r.checked }; });
+      // Second brands: the same process on the websites where automation already works, one listing each.
+      await step("brands", async () => { const { BrandListings } = await import("./brand-listings.js"); return BrandListings.tick(actor); });
+      await step("link_checks", async () => { const r = await BacklinkMonitor.runDue(25, 24); if(r.errors)throw Error("One or more checks could not be recorded");return {checked:r.checked}; });
+      const report=await step("report",()=>recordDay());
+      if(report)await step("advice",()=>dailyAdvice(report.day));
+    } catch {
+      errors.push("Unexpected cycle interruption. Inspect the recorded steps.");
     } finally {
       const failed = errors.length > 0 && Object.keys(steps).filter((k) => k !== "browser").length === 0;
       const status = errors.length ? (failed ? "failed" : "partial") : "ok";
-      const fails = status === "failed" ? (s.consecutive_failures || 0) + 1 : 0;
+      const fails = errors.length ? (s.consecutive_failures || 0) + 1 : 0;
       const wait = backoffMs(fails, s.settings.cycle_minutes);
-      await execute("UPDATE backlink_autonomy_runs SET status = ?, finished_at = CURRENT_TIMESTAMP, steps_json = ?, errors_json = ? WHERE id = ?", [status, JSON.stringify(steps).slice(0, 20000), JSON.stringify(errors), runId]);
+      await execute("UPDATE backlink_autonomy_runs SET status = ?, finished_at = CURRENT_TIMESTAMP, steps_json = ?, errors_json = ? WHERE id = ?", [status, JSON.stringify(steps).length>20000 ? JSON.stringify({summary:"Large result",completed:Object.keys(steps)}) : JSON.stringify(steps), JSON.stringify(errors), runId]);
       await execute("UPDATE backlink_autonomy SET last_cycle_at = ?, last_cycle_status = ?, consecutive_failures = ?, next_cycle_at = ? WHERE id = 1",
         [sqlNow(), status, fails, sqlTime(new Date(Date.now() + wait))]);
-      await execute("DELETE FROM backlink_autonomy_runs WHERE id < ? - 2000", [runId]).catch(() => undefined);
-      await JobLock.release("autonomy", holder);
-      this.running = false;
     }
     return { run: runId, steps, errors };
+    } finally {
+      try{await JobLock.release("autonomy",holder);} finally{this.running=false;}
+    }
   }
 
   // ---- backups -------------------------------------------------------------
@@ -478,7 +535,7 @@ export class Autonomy {
   /** Copy of the database file; the newest BACKUP_KEEP daily copies are kept. */
   static async backupNow(kind: "daily" | "manual" | "pre-deploy" = "manual") {
     await ensureAutonomyTables();
-    saveDatabase();
+    saveDatabase(true);
     const dir = this.backupDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
@@ -486,6 +543,12 @@ export class Autonomy {
     fs.copyFileSync(CONFIG.DB_PATH, file);
     fs.chmodSync(file, 0o600);
     const bytes = fs.statSync(file).size;
+    const SQL=await initSqlJs();
+    const copy=new SQL.Database(fs.readFileSync(file));
+    try{
+      if(copy.exec("PRAGMA integrity_check")[0]?.values[0]?.[0]!=="ok" || copy.exec("PRAGMA foreign_key_check").length || !copy.exec("SELECT COUNT(*) FROM backlink_links").length)
+        throw Error("Backup integrity check failed");
+    } finally {copy.close();}
     await execute("INSERT OR IGNORE INTO backlink_backups (file, bytes, kind) VALUES (?, ?, ?)", [path.basename(file), bytes, kind]);
     const old = await queryAll<{ id: number; file: string }>("SELECT id, file FROM backlink_backups WHERE kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?", [kind, BACKUP_KEEP]);
     for (const o of old) {
@@ -648,6 +711,10 @@ export function buildFormMapping(form: any, pageUrl: string, settings: Pick<Auto
 const tick = () => void Autonomy.cycle().catch((e) => console.error("[Autonomy] Cycle failed:", e instanceof Error ? e.message.split("\n")[0] : e));
 const backupTick = () => void Autonomy.dailyBackup().catch((e) => console.error("[Autonomy] Daily backup failed:", e instanceof Error ? e.message.split("\n")[0] : e));
 if (process.env.NODE_ENV !== "test" && process.env.BACKLINK_AUTONOMY_TIMER !== "off") {
+  const healthTick=()=>void ensureAutonomyTables().then(()=>watchdog()).catch(()=>console.error("[Autonomy] Watchdog failed"));
+  setTimeout(()=>void ensureAutonomyTables().then(()=>recordDay()).catch(()=>console.error("[Autonomy] Initial report failed")),3000).unref();
+  setTimeout(healthTick,120000).unref();
+  setInterval(healthTick,5*60000).unref();
   setTimeout(() => { backupTick(); tick(); }, 90_000).unref();
   setInterval(tick, 60_000).unref();
   setInterval(backupTick, 3600_000).unref();

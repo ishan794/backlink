@@ -86,7 +86,7 @@ export function allDesigns(): AdPosterDesign[] {
 }
 
 const fonts: Partial<Record<400 | 600 | 800, opentype.Font>> = {};
-function font(weight: 400 | 600 | 800): opentype.Font {
+export function font(weight: 400 | 600 | 800): opentype.Font {
   if (!fonts[weight]) {
     const file = require.resolve(`@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-${weight}-normal.woff`);
     const buf = fs.readFileSync(file);
@@ -110,7 +110,7 @@ function layout(f: opentype.Font, text: string, size: number, spacing: number, e
   }
   return x;
 }
-const width = (f: opentype.Font, text: string, size: number, spacing = 0) => layout(f, text, size, spacing);
+export const width = (f: opentype.Font, text: string, size: number, spacing = 0) => layout(f, text, size, spacing);
 
 // Serialised by hand: opentype.js's toPathData() output for some glyphs of this
 // font is dropped by librsvg (the rest of the path then disappears).
@@ -126,14 +126,14 @@ function pathData(p: opentype.Path) {
   }).join("");
 }
 
-function textPath(f: opentype.Font, text: string, x: number, y: number, size: number, fill: string, spacing = 0) {
+export function textPath(f: opentype.Font, text: string, x: number, y: number, size: number, fill: string, spacing = 0) {
   const parts: string[] = [];
   layout(f, text, size, spacing, (g, gx) => parts.push(pathData(g.getPath(x + gx, y, size))));
   return `<path d="${parts.join("")}" fill="${fill}"/>`;
 }
 
 /** Greedy word wrap by measured width. */
-function wrap(f: opentype.Font, text: string, size: number, max: number): string[] {
+export function wrap(f: opentype.Font, text: string, size: number, max: number): string[] {
   const lines: string[] = [];
   let line = "";
   for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -145,7 +145,7 @@ function wrap(f: opentype.Font, text: string, size: number, max: number): string
 }
 
 /** Largest size (down to `min`) at which the text fits in `maxLines` lines. */
-function fit(f: opentype.Font, texts: readonly string[], size: number, min: number, max: number, maxLines: number) {
+export function fit(f: opentype.Font, texts: readonly string[], size: number, min: number, max: number, maxLines: number) {
   for (let s = size; s >= min; s -= 2) {
     const lines = texts.flatMap((t) => wrap(f, t, s, max));
     if (lines.length <= maxLines && lines.every((l) => width(f, l, s) <= max)) return { size: s, lines };

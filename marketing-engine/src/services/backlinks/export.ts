@@ -98,7 +98,7 @@ export async function liveLinkRows() {
     FROM backlink_links l JOIN backlink_sites s ON s.id = l.site_id WHERE l.status IN ('LIVE','MENTION','UNVERIFIABLE') ORDER BY s.name`);
   return rows.map((r) => ({
     site_name: r.site_name, domain: r.domain, listing_url: r.page_url,
-    link_type: r.status === "MENTION" ? "text mention" : r.status === "UNVERIFIABLE" ? "not checkable (site blocks checks)" : r.classification === "redirect" ? "link via redirect" : r.classification || (/nofollow/.test(r.rel || "") ? "nofollow" : "dofollow"),
+    link_type: r.status === "MENTION" ? "text mention" : r.status === "UNVERIFIABLE" ? "verification unavailable" : r.classification === "redirect" ? "link via redirect" : r.classification || "pending classification",
     status: r.status, first_seen: r.first_seen_at, last_checked: r.last_checked_at,
   }));
 }

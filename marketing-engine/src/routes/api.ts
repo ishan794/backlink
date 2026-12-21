@@ -121,6 +121,8 @@ router.get("/backlinks/publications/:id/artifact", BacklinksController.publicati
 router.put("/backlinks/schedule", BacklinksController.setSchedule);
 router.post("/backlinks/schedule/run", BacklinksController.runSchedule);
 router.post("/backlinks/schedule/approve-pending", BacklinksController.approvePending);
+router.get("/backlinks/growth", BacklinksController.growth);
+router.get("/backlinks/links/:id/history", BacklinksController.history);
 router.get("/backlinks/overview", BacklinksController.overview);
 router.get("/backlinks/reports", BacklinksController.reports);
 router.get("/backlinks/posters", BacklinksController.posterLibrary);
@@ -141,6 +143,23 @@ router.post("/backlinks/worker/run", BacklinksController.runWorker);
 router.get("/backlinks/links", BacklinksController.links);
 router.post("/backlinks/links/:id/check", BacklinksController.checkLink);
 router.post("/backlinks/monitor/run", BacklinksController.runMonitor);
+// Brand mentions and AI visibility (2.2.0)
+router.get("/backlinks/mentions", BacklinksController.mentions);
+router.get("/backlinks/brands", BacklinksController.brands);
+router.post("/backlinks/brands", BacklinksController.brandAdd);
+router.put("/backlinks/brands/:brand", BacklinksController.brandUpdate);
+router.post("/backlinks/brands/:brand/archive", BacklinksController.brandArchive);
+router.put("/backlinks/brands/:brand/settings", BacklinksController.brandSettings);
+router.put("/backlinks/brands/:brand/sites/:id/mapping", BacklinksController.brandMapping);
+router.post("/backlinks/brands/:brand/sites/:id/preview", BacklinksController.brandPreview);
+router.get("/backlinks/ai-visibility", BacklinksController.aiVisibility);
+router.put("/backlinks/ai-visibility/settings", BacklinksController.aiSettings);
+router.put("/backlinks/ai-visibility/engines/:engine", BacklinksController.aiEngine);
+router.post("/backlinks/ai-visibility/engines/:engine/test", BacklinksController.aiEngineTest);
+router.post("/backlinks/ai-visibility/prompts", BacklinksController.aiPromptAdd);
+router.put("/backlinks/ai-visibility/prompts/:id", BacklinksController.aiPromptSet);
+router.post("/backlinks/ai-visibility/run", BacklinksController.aiRun);
+router.get("/backlinks/ai-visibility/answers/:id", BacklinksController.aiAnswer);
 
 // Stats
 router.get("/stats", StatsController.getStats);

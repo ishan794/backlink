@@ -127,7 +127,7 @@ test('text-only listings are mentions, removed listing pages are expired, neithe
   runScript(`
     const axios=require('axios');
     let page={status:200,data:'<html><body><h1>TenderHub.lk - tender alerts</h1><p>Visit tenderhub.lk for notices</p><script>var x="https://tenderhub.lk"</script></body></html>'};
-    axios.get=async()=>({headers:{},...page});
+    axios.get=async(url)=>url.endsWith('/robots.txt')?{status:404,headers:{},data:''}:({headers:{},...page});
     const {BacklinkMonitor:M,hasTextMention}=require('./dist/services/backlinks/monitor.js');
     assert.equal(hasTextMention('<script>tenderhub.lk</script><p>nothing</p>'),false,'script text does not count');
     const site=await R.create({name:'Ads',url:'https://ads.lk'},'t');
@@ -145,6 +145,7 @@ test('text-only listings are mentions, removed listing pages are expired, neithe
     const l2=await M.track(site.id,'https://ads.lk/ad/2',null,'t');
     assert.equal(l2.status,'LIVE');
     page={status:200,data:'<p>other business</p>'};
+    assert.equal((await M.check(l2.id)).status,'PENDING');
     assert.equal((await M.check(l2.id)).status,'LOST','a live link removed from a page that still exists is lost');
     const {liveLinkRows,posterAdRows,campaignXlsx}=require('./dist/services/backlinks/export.js');
     page={status:200,data:'<p>TenderHub.lk</p>'}; await M.check(l.id);

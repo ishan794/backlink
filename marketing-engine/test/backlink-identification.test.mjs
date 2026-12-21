@@ -24,10 +24,10 @@ test('identification verifies pending listing, notifies once, and detects lost l
  const r=await I.runDue();assert.equal(r.active,1);
  let status=await I.status();assert.equal(status.publications[0].link_status,'LIVE');assert.equal(status.publications[0].status,'PUBLISHED');assert.equal(status.notifications.length,1);
  await M.check(1);assert.equal((await I.status()).notifications.length,1);
- live=false;await M.check(1);status=await I.status();assert.equal(status.publications[0].link_status,'LOST');assert.equal(status.notifications[0].action,'LINK_LOST');
+ live=false;assert.equal((await M.check(1)).status,'PENDING');await M.check(1);status=await I.status();assert.equal(status.publications[0].link_status,'LOST');assert.equal(status.notifications[0].action,'LINK_LOST');
  assert.equal(status.notifications.length,1);
  assert.equal((await M.runDue(25,6)).checked,0);
- await db.execute("UPDATE backlink_links SET last_checked_at = datetime('now','-2 hours') WHERE id=1");
+ await db.execute("UPDATE backlink_links SET last_checked_at = datetime('now','-2 hours'),next_check_at=datetime('now','-1 hour') WHERE id=1");
  live=true;assert.equal((await M.runDue(25,6)).checked,1);
  status=await I.status();assert.equal(status.publications[0].link_status,'LIVE');assert.equal(status.notifications.length,1);assert.equal(status.notifications[0].action,'LINK_ACTIVE');
  await db.execute("INSERT INTO audit_logs (entity_type,entity_id,action,actor,payload_json) VALUES ('backlink_link','999','LINK_LOST','SYSTEM','{}')");

@@ -57,7 +57,7 @@ test('daily job lease: only one holder at a time, expired leases are taken over'
 test('excluded websites keep their history and are never rediscovered; staff sources are checked for life and duplicates', () => {
   runScript(`
     const axios=require('axios');
-    axios.get=async(url)=>url.includes('down-site.lk')?{status:404,data:'gone'}:url.includes('parked-site.lk')?{status:200,data:'Buy this domain'}:url.includes('list-host.lk')?{status:200,data:'Sites:\\nhttps://new-two.lk/add\\nhttps://known-site.lk/\\nhttps://new-two.lk/other'}:{status:200,data:'<html>ok</html>'};
+    axios.get=async(url)=>url.endsWith('/robots.txt')?{status:404,data:''}:url.includes('down-site.lk')?{status:404,data:'gone'}:url.includes('parked-site.lk')?{status:200,data:'Buy this domain'}:url.includes('list-host.lk')?{status:200,data:'Sites:\\nhttps://new-two.lk/add\\nhttps://known-site.lk/\\nhttps://new-two.lk/other'}:{status:200,data:'<html>ok</html>'};
     const {DiscoverySources:D,urlsInList,cleanSourceUrl}=require('./dist/services/backlinks/sources.js');
     assert.equal(cleanSourceUrl('http://127.0.0.1/x'),null);assert.equal(cleanSourceUrl('tenderhub.lk'),null);assert.equal(cleanSourceUrl('ikman.lk/post-ad'),'https://ikman.lk/post-ad');
     assert.deepEqual(urlsInList('["https://a-site.lk","https://a-site.lk/x",{"url":"https://b-site.lk"}]'),['https://a-site.lk/','https://b-site.lk/']);

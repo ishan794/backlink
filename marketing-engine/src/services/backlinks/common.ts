@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "crypto";
+import ipaddr from "ipaddr.js";
 import { CONFIG } from "../../config/env.js";
 import { execute } from "../../db/database.js";
 
@@ -84,9 +85,40 @@ export function domainOf(url: string): string {
 export function normalizeUrl(url: string): string {
   const value = String(url || "").trim();
   if (!value) return "";
-  const parsed = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
-  if (!/^https?:$/.test(parsed.protocol)) throw new BacklinkError(`Only http(s) URLs are allowed: ${url}`);
+  const shown = value.slice(0, 80);
+  if (value.length > 2000) throw new BacklinkError("The web address is too long (2000 characters at most).");
+  // "ftp://host" or "javascript:..." must not be turned into "https://ftp://host".
+  if ((/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && !/^https?:\/\//i.test(value)) || /^(?:javascript|data|file|mailto|tel|blob|about|vbscript):/i.test(value)) {
+    throw new BacklinkError(`Only http(s) web addresses are allowed: ${shown}`);
+  }
+  let parsed: URL;
+  try { parsed = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`); }
+  catch { throw new BacklinkError(`Enter a valid web address, for example https://example.lk (got: ${shown}).`); }
+  if (!/^https?:$/.test(parsed.protocol)) throw new BacklinkError(`Only http(s) web addresses are allowed: ${shown}`);
+  if (parsed.username || parsed.password) throw new BacklinkError("A web address must not contain a user name or password.");
   return parsed.toString();
+}
+
+/**
+ * A website the engine may visit must be a public host: never this server,
+ * a private network address or a single-label intranet name. Local fixtures
+ * are allowed only by the automated test suite (NODE_ENV=test).
+ */
+export function assertPublicSiteUrl(url: string): string {
+  if (!url) return url;
+  const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // Only the automated test suite may use loopback fixtures and short fixture names.
+  const testing = process.env.NODE_ENV === "test";
+  const refuse = () => { throw new BacklinkError(`${host} is not a public website address.`); };
+  if (ipaddr.isValid(host)) {
+    const range = ipaddr.process(host).range();
+    if (range !== "unicast" && !(testing && range === "loopback")) refuse();
+    return url;
+  }
+  if (testing && /^[a-z0-9-]+$/.test(host)) return url;
+  if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)) refuse();
+  if (!testing && /\.(?:local|internal|localhost|lan|home|corp|onion|arpa|invalid|test|example)$/.test(host)) refuse();
+  return url;
 }
 
 export const isTestMode = () => CONFIG.BACKLINK_MODE !== "live";
@@ -99,7 +131,7 @@ export function isPaidOnly(cost: string | null | undefined): boolean {
   const v = String(cost || "").toLowerCase();
   if (!v.trim()) return false;
   // A free account or an existing-listing claim is not a free new backlink.
-  if (/free basic \(no link\).*website link\s*=\s*paid/.test(v)
+  if (/^paid\b.*(?:excluded|free plans only)|\bonly paid\b/.test(v) || /free basic \(no link\).*website link\s*=\s*paid/.test(v)
     || /new listing.*(?:usd|\$|lkr).*existing claims free/.test(v)
     || /^paid(?: membership)?;.*free to pitch/.test(v)) return true;
   if (/\bfree\b|lkr\s?0\b|\$\s?0\b|no fee/.test(v)) return false;

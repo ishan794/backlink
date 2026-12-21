@@ -50,7 +50,7 @@ test('writes replace the file atomically and survive a reload', () => {
     // A failed write must keep the previous complete file and leave no temp file behind.
     const before=fs.readFileSync(CONFIG.DB_PATH);
     const rename=fs.renameSync; fs.renameSync=()=>{throw new Error('disk full')};
-    await db.execute("INSERT INTO settings (key,value) VALUES ('probe','lost')");
+    await assert.rejects(db.execute("INSERT INTO settings (key,value) VALUES ('probe','lost')"), /persistence failed/);
     fs.renameSync=rename;
     assert.deepEqual(fs.readFileSync(CONFIG.DB_PATH),before);
     await db.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('probe','kept')");
