@@ -1,7 +1,8 @@
 import { isIP } from "node:net";
 import axios from "axios";
-import { execute, queryAll, queryOne } from "../../db/database.js";
+import { atomicBatch, execute, queryAll, queryOne } from "../../db/database.js";
 import { BacklinkError, domainOf, logActivity, sqlTime } from "./common.js";
+import { listingPage } from "./public-web.js";
 import { httpOptions } from "./network.js";
 import { BacklinkRegistry } from "./registry.js";
 import { inspectForm, readSitePage } from "./form-inspect.js";
@@ -51,11 +52,11 @@ export async function fetchWithRetry(url: string, extra: Parameters<typeof httpO
   let last: unknown;
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await axios.get(url, httpOptions(extra));
-      if (res.status < 500 || i === tries - 1) return res;
+      const res = await axios.get(url, httpOptions({...extra,maxRedirects:0}));
+      if (res.headers?.["retry-after"] || res.status < 500 || i === tries - 1) return res;
       last = new Error(`HTTP ${res.status}`);
     } catch (e) { last = e; }
-    await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    if(i+1<tries)await new Promise((r) => setTimeout(r, 1000 * 2**i + Math.floor(Math.random()*500)));
   }
   throw last instanceof Error ? last : new Error("request failed");
 }
@@ -63,14 +64,13 @@ export async function fetchWithRetry(url: string, extra: Parameters<typeof httpO
 const PARKED = /(?:this domain (?:is|may be) for sale|buy this domain|domain (?:name )?is parked|parked (?:free|domain)|hugedomains|sedo(?:parking)?\.com|dan\.com\/buy|afternic)/i;
 
 /**
- * Is the website up? A page that answers (2xx/3xx, or 401/403/429 from a
- * security layer) and is not a parked or for-sale domain counts as active.
- * 404, 410, 5xx, DNS and connection errors do not.
+ * Admission requires a readable public page without a parked-domain signal.
  */
 export async function siteIsActive(url: string): Promise<{ active: boolean; reason: string }> {
   try {
-    const res = await fetchWithRetry(url, { timeout: 15_000, maxRedirects: 5 }, 2);
-    if (res.status >= 500 || res.status === 404 || res.status === 410) return { active: false, reason: `HTTP ${res.status}` };
+    const {res} = await listingPage(url);
+    if (res.status!==200) return {active:false, reason:"HTTP "+res.status};
+
     if (typeof res.data === "string" && PARKED.test(res.data.slice(0, 200_000))) return { active: false, reason: "parked or for-sale domain" };
     return { active: true, reason: `HTTP ${res.status}` };
   } catch (e) {
@@ -129,11 +129,28 @@ async function importInto(runId: number, actor: string, now: Date) {
   if (data?.schema !== "submitmystartup-api/v1" || !Array.isArray(data.directories) || data.directories.length > 10_000) {
     throw new BacklinkError("The free-site catalog did not return the expected data.", 502);
   }
+  // Count distinct domains separately from raw catalog rows and admissions.
+  const reviews=new Map<string,[string,any[]]>();
+  for(const row of data.directories as CatalogRow[]){
+    const url=publicUrl(row?.url);
+    if(!url)continue;
+    const domain=domainOf(url);
+    if(reviews.has(domain))continue;
+    const facts=row.facts;
+    const pass=!!candidate(row,now.getTime());
+    const reason=pass?"Meets catalog filters. Check website policies next.":
+      facts?.state!=="live"?"Not marked active":facts.cost?.free!=="free"?"No unconditional free plan":
+      facts.requirements?.captcha!=="no"?"CAPTCHA or access unclear":"Format, region, recency, audience or other requirements";
+    reviews.set(domain,[`INSERT INTO backlink_catalog_reviews(domain,source,url,decision,reason) VALUES(?,?,?,?,?)
+      ON CONFLICT(domain) DO UPDATE SET url=excluded.url,decision=excluded.decision,reason=excluded.reason,evaluated_at=CURRENT_TIMESTAMP`,
+      [domain,CATALOG,url,pass?"verify":"held",reason]]);
+  }
+  await atomicBatch([...reviews.values()]);
   const candidates = (data.directories as CatalogRow[]).map(row => candidate(row, now.getTime())).filter(row => row !== null)
     .sort((a, b) => Number(b.sriLanka) - Number(a.sriLanka) || Number(a.account) - Number(b.account)
       || Number(b.observedPublished) - Number(a.observedPublished) || Number(a.freeWithConditions) - Number(b.freeWithConditions)
       || b.checked - a.checked || a.domain.localeCompare(b.domain));
-  const known = new Set((await BacklinkRegistry.list()).map(site => site.domain));
+  const known = new Set((await queryAll("SELECT domain FROM backlink_sites")).map(site => site.domain));
   const added: { id: number; name: string; domain: string; url: string; evidence: string }[] = [];
   const excluded = new Set((await queryAll<{ domain: string }>("SELECT domain FROM backlink_excluded_domains")).map((r) => r.domain));
   let alreadyKnown = 0, inactive = 0;
@@ -174,7 +191,11 @@ export function discoverFreeSites(actor: string, now = new Date()) {
 export async function runDiscoveryIfDue(now = new Date()) {
   const recent = await queryOne("SELECT id FROM audit_logs WHERE entity_type = 'backlink_discovery' AND action = 'FREE_SITES_DISCOVERED' AND created_at > ? LIMIT 1",
     [sqlTime(new Date(now.getTime() - DAY))]);
-  if (!recent) return discoverFreeSites("SYSTEM_DISCOVERY", now);
+  if (!recent) {
+    const last=await queryOne("SELECT started_at,status FROM backlink_discovery_runs WHERE source=? ORDER BY id DESC LIMIT 1",[CATALOG]);
+    if(last && ["running","failed"].includes(last.status) && last.started_at>sqlTime(new Date(now.getTime()-3600000)))return;
+    return discoverFreeSites("SYSTEM_DISCOVERY", now);
+  }
 }
 
 // ---- automatic read-only check of new candidates ------------------------
@@ -218,7 +239,8 @@ export function verdictFor(form: any, terms: any): { verdict: Verdict; reason: s
   });
   if (forms.length) {
     const fields = Math.max(...forms.map((f) => f.fields.filter((x: any) => x.visible).length));
-    return { verdict: "ready_to_map", reason: `Website submission form with ${fields} fields and clean terms${flags.includes("paid") ? "; paid upgrades exist, so map the free plan only" : ""}. Map the form; staff then decides on automation.` };
+    if(!terms?.text?.trim())return {verdict:"needs_review",reason:"No readable terms. Confirm submission and automation permissions."};
+    return { verdict: "ready_to_map", reason: `Website submission form with ${fields} fields and no explicit prohibition detected${flags.includes("paid") ? "; paid upgrades exist, so map the free plan only" : ""}. Map the form; staff then decides on automation.` };
   }
   return { verdict: "needs_review", reason: "No usable website submission form found. Locate the actual submit page and check its rules." };
 }
@@ -230,8 +252,9 @@ async function checkOne(siteId: number, actor: string) {
   await execute("UPDATE backlink_discovery_candidates SET stage = 'checking' WHERE site_id = ?", [siteId]);
   let form: any = null, terms: any = null, outcome: { verdict: Verdict; reason: string };
   try {
-    form = await inspectForm(siteId, undefined, actor);
-    terms = form.challenge === "none" ? await readSitePage(siteId, undefined, actor) : { challenge: "none", flags: [] };
+    form = await inspectForm(siteId, undefined, actor,true);
+    if(form.http_status!==200)throw Error("No readable public submission page");
+    terms = form.challenge === "none" ? await readSitePage(siteId, undefined, actor,true) : { challenge: "none", flags: [] };
     outcome = verdictFor(form, terms);
   } catch (error) {
     if (previous?.verdict) {
@@ -271,8 +294,12 @@ export function checkCandidates(siteIds: number[] | undefined, actor: string) {
         WHERE s.notes LIKE '%Free-site candidate%' AND (c.id IS NULL OR c.stage != 'checked') ORDER BY s.id DESC LIMIT 10`)).map((r) => r.id);
     }
     for (const id of ids) await execute("INSERT OR IGNORE INTO backlink_discovery_candidates (site_id, stage) VALUES (?, 'added')", [id]);
-    for (const id of ids) await checkOne(id, actor);
-    return { checked: ids.length };
+    let checked=0,failed=0;
+    for(const id of ids) {
+      try{await checkOne(id,actor);checked++;}
+      catch{failed++;await logActivity("backlink_site",id,"DISCOVERY_CHECK_FAILED",actor,{});}
+    }
+    return {checked,failed};
   })().finally(() => { checking = undefined; checkingSite = null; });
   return checking;
 }
@@ -289,11 +316,13 @@ export async function discoveryStatus() {
     .map((c) => ({ ...c, terms_flags: c.terms_flags ? JSON.parse(c.terms_flags) : [], has_form_mapping: !!c.has_form_mapping, has_live_submission: !!c.has_live_submission,
       automated: c.automation_policy && c.automation_policy !== "manual" && c.verdict === "ready_to_map",
       automation_suspended: c.automation_policy && c.automation_policy !== "manual" && c.verdict !== "ready_to_map" }));
-  const count = (v: string) => candidates.filter((c) => c.verdict === v).length;
+  const totals=await queryOne(`SELECT COUNT(*) candidates, COALESCE(SUM(c.stage!='checked'),0) waiting_check,
+    COALESCE(SUM(c.verdict='ready_to_map'),0) ready_to_map,COALESCE(SUM(c.verdict='needs_review'),0) needs_review,
+    COALESCE(SUM(c.verdict='blocked'),0) blocked,COALESCE(SUM(s.automation_policy!='manual' AND c.verdict='ready_to_map'),0) automated
+    FROM backlink_discovery_candidates c JOIN backlink_sites s ON s.id=c.site_id`);
   return {
     source: CATALOG, finding: !!running, checking: !!checking, checking_site_id: checkingSite,
-    summary: { candidates: candidates.length, waiting_check: candidates.filter((c) => c.stage !== "checked").length,
-      ready_to_map: count("ready_to_map"), needs_review: count("needs_review"), blocked: count("blocked"), automated: candidates.filter((c) => c.automated).length },
+    summary: totals,
     rules: ["Live in the catalog and checked in the last 90 days", "Free plan only (no paid or free-with-conditions listings)", "No CAPTCHA, badge, phone, invitation or revenue proof",
       "Accepts SaaS or web apps, any audience or B2B", "Global or Sri Lanka", "Website must answer and not be parked", `New domains only, ${MAX_ADDITIONS} per run`, "Staff source lists are checked the same way"],
     runs, candidates,

@@ -1,7 +1,7 @@
-﻿import axios from "axios";
+﻿import { safeGet } from "./public-web.js";
 import { queryAll, execute } from "../../db/database.js";
 import { BacklinkMonitor, findTenderHubLinks } from "./monitor.js";
-import { httpOptions } from "./network.js";
+
 import { logActivity, sqlNow, sqlTime } from "./common.js";
 
 /** VPS identification worker. Read-only requests; never repeats a submission. */
@@ -48,21 +48,10 @@ export class PublicationIdentification {
           const sameSite = (value: string) => {
             try { const u = new URL(value, origin); return /^https?:$/.test(u.protocol) && u.hostname.replace(/^www\./, '') === p.domain && !u.username && !u.password ? u.href : null; } catch { return null; }
           };
-          // Honor restrictions conservatively across user-agent groups.
-          const robots = await axios.get(origin + '/robots.txt', httpOptions({ maxRedirects: 0, timeout: 10000 }));
-          if (robots.status !== 404 && robots.status !== 200) {
-            throw new Error('Public discovery needs a person: robots policy restricts crawling. Record the listing URL to monitor it.');
-          }
-          const restrictions = robots.status === 200 ? [...String(robots.data).matchAll(/^\s*Disallow:\s*(\S+)/gim)].map(m => m[1]).filter(p => p.startsWith('/')) : [];
-          const blocked = (url: string) => restrictions.some(rule => {
-            const pattern = rule.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*').replace(/\\\$$/, '$');
-            return new RegExp('^' + pattern).test(new URL(url).pathname + new URL(url).search);
-          });
           const candidates = new Set<string>();
           if (p.live_url && sameSite(p.live_url)) candidates.add(sameSite(p.live_url)!);
           for (const seed of [p.site_url, origin + '/sitemap.xml']) {
-            if (blocked(seed)) { state = 'UNVERIFIABLE'; reason = 'Public discovery restricted by robots policy. Record the listing URL manually.'; continue; }
-            const response = await axios.get(seed, httpOptions({ maxRedirects: 0, timeout: 10000 }));
+            const response = await safeGet(seed);
             if (response.status !== 200 || /cf-turnstile|just a moment|hcaptcha|g-recaptcha/i.test(String(response.data))) {
               state = 'UNVERIFIABLE'; reason = 'Public page unavailable or protected. A person must check the listing.'; continue;
             }
@@ -75,8 +64,7 @@ export class PublicationIdentification {
             }
           }
           for (const url of candidates) {
-            if (blocked(url)) continue;
-            const response = await axios.get(url, httpOptions({ maxRedirects: 0, timeout: 10000 }));
+            const response = await safeGet(url);
             if (response.status !== 200 || !findTenderHubLinks(String(response.data), url).some(l => l.classification !== 'redirect')) continue;
             const link: any = await BacklinkMonitor.track(p.site_id, url, p.id, 'IDENTIFICATION_ENGINE');
             if (link.status !== 'LIVE') continue;
@@ -85,7 +73,7 @@ export class PublicationIdentification {
             state = 'ACTIVE'; reason = 'Public listing fetched and TenderHub link verified.'; active++; break;
           }
         } catch (error) {
-          state = 'UNVERIFIABLE'; reason = error instanceof Error && error.message.startsWith('Public discovery') ? error.message : 'Site could not be checked. The next scheduled check will try again.';
+          state = 'UNVERIFIABLE'; reason = error instanceof Error && /Robots policy/i.test(error.message) ? 'Public discovery restricted by robots policy. Record the listing URL manually.' : 'Site could not be checked. The next scheduled check will try again.';
         }
         await logActivity('backlink_identification', p.id, 'LISTING_CHECKED', 'IDENTIFICATION_ENGINE', { state, reason, checked_at: sqlNow() });
       }

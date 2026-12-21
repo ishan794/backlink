@@ -14,7 +14,7 @@ let isDirty = false;
  * file, fsync it, then rename it over the live file. A crash or full disk
  * mid-write leaves the previous complete database in place, never a torn one.
  */
-export function saveDatabase() {
+export function saveDatabase(strict = false) {
   if (!dbInstance) return;
   const target = CONFIG.DB_PATH;
   const temp = `${target}.tmp-${process.pid}`;
@@ -41,7 +41,8 @@ export function saveDatabase() {
   } catch (err) {
     isDirty = true;
     try { fs.rmSync(temp, { force: true }); } catch { /* nothing to clean up */ }
-    console.error("[Database] Failed to save database to disk:", err);
+    console.error("[Database] Failed to save database to disk.");
+    if (strict) throw new Error("Database persistence failed. Writes are paused until storage recovers.");
   }
 }
 
@@ -93,16 +94,20 @@ async function openDatabase(): Promise<Database> {
     console.log(`[Database] Initialized new database at ${CONFIG.DB_PATH}`);
   }
 
-  migrateSchema(db);
+  db.run("BEGIN IMMEDIATE");
+  try {
+    migrateSchema(db);
+    db.run("COMMIT");
+  } catch (e) { db.run("ROLLBACK"); db.close(); throw e; }
   dbInstance = db;
-  saveDatabase();
+  try { saveDatabase(true); } catch (e) { dbInstance = null; db.close(); throw e; }
 
   // Periodically persist changes every 5 seconds if dirty
   setInterval(() => {
     if (isDirty) {
       saveDatabase();
     }
-  }, 5000);
+  }, 5000).unref();
 
   return db;
 }
@@ -431,15 +436,12 @@ function migrateSchema(db: Database) {
 export async function queryAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
   const db = await getDb();
   const stmt = db.prepare(sql);
-  if (params.length > 0) {
-    stmt.bind(params);
-  }
-  const results: T[] = [];
-  while (stmt.step()) {
-    results.push(stmt.getAsObject() as T);
-  }
-  stmt.free();
-  return results;
+  try {
+    if (params.length > 0) stmt.bind(params);
+    const results: T[] = [];
+    while (stmt.step()) results.push(stmt.getAsObject() as T);
+    return results;
+  } finally { stmt.free(); }
 }
 
 /** Execute query returning single object */
@@ -448,11 +450,25 @@ export async function queryOne<T = any>(sql: string, params: any[] = []): Promis
   return results.length > 0 ? results[0] : null;
 }
 
+/** Single sql.js writer. No awaits between BEGIN and COMMIT or export inside a transaction. */
+export async function atomicBatch(statements: Array<[string, any[]?]>) {
+  if (!statements.length) return;
+  const db = await getDb();
+  if(isDirty)saveDatabase(true);
+  db.run("BEGIN IMMEDIATE");
+  try {
+    for (const [sql, params] of statements) db.run(sql, params || []);
+    db.run("COMMIT");
+  } catch (e) { db.run("ROLLBACK"); throw e; }
+  isDirty = true;
+  saveDatabase(true);
+}
+
 /** Execute insert/update/delete statement and return lastInsertRowId & changes */
 export async function execute(sql: string, params: any[] = []): Promise<{ lastInsertRowid: number; changes: number }> {
   const db = await getDb();
+  if (isDirty) saveDatabase(true);
   db.run(sql, params);
-  isDirty = true;
   
   // Fetch last insert id and changes
   const lastIdRes = db.exec("SELECT last_insert_rowid() as id");
@@ -461,8 +477,10 @@ export async function execute(sql: string, params: any[] = []): Promise<{ lastIn
   const lastInsertRowid = (lastIdRes[0]?.values[0]?.[0] as number) || 0;
   const changes = (changesRes[0]?.values[0]?.[0] as number) || 0;
   
-  // Persist immediately on write
-  saveDatabase();
+  if (!changes && /^\s*(?:UPDATE|DELETE|INSERT)\b/i.test(sql)) return {lastInsertRowid,changes};
+  isDirty = true;
+  // A failed durable write must not authorize an external side effect.
+  saveDatabase(true);
 
   return { lastInsertRowid, changes };
 }

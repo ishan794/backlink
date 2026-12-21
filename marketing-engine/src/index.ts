@@ -54,7 +54,7 @@ app.use("/storage/raw_images", express.static(CONFIG.RAW_IMAGES_DIR));
 // origin only, no framing). Reach it through an SSH tunnel; the page needs
 // the engine key for every API call.
 const ADMIN_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
-app.use(["/backlinks-admin", "/backlinks-admin.html", "/backlinks-admin.js", "/backlinks-admin.css"], (_req, res, next) => {
+app.use(["/backlinks-admin", "/backlinks-admin.html", "/backlinks-admin.js", "/backlinks-admin.css", "/backlinks-admin-advanced.html", "/backlinks-admin-advanced.js", "/backlinks-admin-data.js", "/backlinks-admin-run.js", "/backlinks-admin-insights.js", "/backlinks-admin-brands.js"], (_req, res, next) => {
   res.setHeader("Content-Security-Policy", ADMIN_CSP);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Frame-Options", "DENY");
@@ -66,6 +66,9 @@ app.get("/backlinks-admin", (_req, res) => res.sendFile(path.resolve(process.cwd
 app.use(express.static(path.resolve(process.cwd(), "public")));
 
 // Mount API routes
+import { installDashboardSession } from "./services/dashboard-session.js";
+import { AiVisibility } from "./services/backlinks/ai-visibility.js";
+installDashboardSession(app);
 app.use("/api/v1", (req, res, next) => {
   const expected = CONFIG.MARKETING_API_KEY;
   const supplied = req.header("x-marketing-key") || "";
@@ -77,6 +80,8 @@ app.use("/api/v1", (req, res, next) => {
   }
   next();
 }, apiRoutes);
+// An unknown API path is an error for the caller, never the dashboard HTML.
+app.use("/api", (_req, res) => { res.status(404).json({ success: false, error: "Not found" }); });
 
 // Catch-all route to serve Admin Dashboard
 app.get("*", (req, res) => {
@@ -117,6 +122,12 @@ async function bootstrap() {
       const identificationTick = () => void PublicationIdentification.runDue().catch(() => console.error("[Backlinks] Identification pass failed."));
       setTimeout(identificationTick, 45000).unref();
       setInterval(identificationTick, 15 * 60000).unref();
+      // AI visibility: starts the weekly run when due and continues a run in progress. Off with the autonomy timer (staging, tests).
+      if (process.env.NODE_ENV !== "test" && process.env.BACKLINK_AUTONOMY_TIMER !== "off") {
+        const aiTick = () => void AiVisibility.tick().catch(() => console.error("[AI visibility] Pass failed; waiting questions continue on the next pass."));
+        setTimeout(aiTick, 90_000).unref();
+        setInterval(aiTick, 5 * 60_000).unref();
+      }
       console.log(`=======================================================`);
       console.log(`🚀 TenderHub.lk Marketing Engine is running!`);
       console.log(`🌐 Admin Dashboard: http://localhost:${CONFIG.PORT}`);

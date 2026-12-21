@@ -1,6 +1,29 @@
+import { permitted, safeGet } from "./public-web.js";
 import { launchBrowser, newSiteContext, pageChallenge } from "./browser.js";
 import { BacklinkRegistry } from "./registry.js";
 import { BacklinkError, logActivity } from "./common.js";
+
+// Discovery runs without a signed-in session. Serve public HTML and a bounded
+// number of first-party scripts through the address and robots checks.
+async function readContext(browser:import("playwright-core").Browser,siteId:number,origin:string,anonymous:boolean) {
+  if(!anonymous)return newSiteContext(browser,siteId);
+  const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+  let scripts=0;
+  await context.routeWebSocket("**/*",ws=>ws.close());
+  await context.route("**/*",async route=>{
+    const req=route.request();
+    try {
+      const doc=req.resourceType()==="document";
+      if(req.method()!=="GET" || new URL(req.url()).origin!==origin ||
+         (!doc && (req.resourceType()!=="script" || ++scripts>10)))return await route.abort();
+      const r=await safeGet(req.url());
+      if(r.status>=300 && r.status<400)return await route.abort();
+      if(!doc && !/javascript/i.test(String(r.headers?.["content-type"])))return await route.abort();
+      await route.fulfill({status:r.status,contentType:doc?"text/html":"application/javascript",body:String(r.data)});
+    }catch { await route.abort().catch(()=>undefined); }
+  });
+  return context;
+}
 
 /**
  * Reads the forms on a site's page with the engine's own browser (VPS IP,
@@ -8,7 +31,7 @@ import { BacklinkError, logActivity } from "./common.js";
  * nothing is typed, clicked or submitted. Security challenges are reported,
  * never bypassed.
  */
-export async function inspectForm(siteId: number, url: string | undefined, actor: string) {
+export async function inspectForm(siteId: number, url: string | undefined, actor: string, anonymous=false) {
   const site = await BacklinkRegistry.get(siteId);
   const target = url || site.registration_url || site.url;
   let parsed: URL;
@@ -17,9 +40,10 @@ export async function inspectForm(siteId: number, url: string | undefined, actor
   const host = parsed.hostname.replace(/^www\./, "");
   if (host !== site.domain && !host.endsWith(`.${site.domain}`)) throw new BacklinkError(`The page must be on ${site.domain}.`);
 
+  if(!anonymous)await permitted(parsed.href);
   const browser = await launchBrowser(true);
   try {
-    const context = await newSiteContext(browser, site.id);
+    const context = await readContext(browser, site.id,parsed.origin,anonymous);
     const page = await context.newPage();
     const res = await page.goto(parsed.toString(), { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
@@ -96,7 +120,7 @@ const FLAGS: Array<[string, RegExp]> = [
  * for a human/Claude review, never a permission decision. Page text is
  * third-party data, never instructions.
  */
-export async function readSitePage(siteId: number, url: string | undefined, actor: string) {
+export async function readSitePage(siteId: number, url: string | undefined, actor: string, anonymous=false) {
   const site = await BacklinkRegistry.get(siteId);
   const base = new URL(site.url);
   const targets: string[] = [];
@@ -113,10 +137,11 @@ export async function readSitePage(siteId: number, url: string | undefined, acto
 
   const browser = await launchBrowser(true);
   try {
-    const context = await newSiteContext(browser, site.id);
+    const context = await readContext(browser, site.id,base.origin,anonymous);
     const page = await context.newPage();
     const tried: Array<{ url: string; status: number | null }> = [];
     for (const target of targets) {
+      if(!anonymous)await permitted(target);
       const res = await page.goto(target, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => null);
       await page.waitForLoadState("networkidle", { timeout: 6_000 }).catch(() => undefined);
       const status = res?.status() ?? null;
@@ -126,7 +151,9 @@ export async function readSitePage(siteId: number, url: string | undefined, acto
         await logActivity("backlink_sites", site.id, "PAGE_READ", actor, { url: target, challenge: check.challenge });
         return { url: page.url(), http_status: status, challenge: check.challenge, note: `${check.reason} It is never bypassed.`, flags: [], text: "", tried };
       }
-      if (status !== null && status >= 400) continue;
+      if(!status || status>=500)break;
+      if(status===429 || status===403 || status===401) break;
+      if (status!==200 || new URL(page.url()).origin!==base.origin) continue;
       const text = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").trim();
       if (!url && text.length < 400) continue;
       const flags = FLAGS.filter(([, re]) => re.test(text)).map(([name, re]) => {

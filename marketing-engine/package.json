@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=3 --import ./test/test-env.mjs test/*.test.mjs",
     "start": "node dist/index.js",
     "mcp": "node mcp/backlinks-mcp.mjs"
   },
@@ -27,9 +27,12 @@
     "express": "^4.21.2",
     "helmet": "^8.0.0",
     "imapflow": "^1.7.8",
+    "ipaddr.js": "2.3.0",
     "morgan": "^1.10.0",
     "opentype.js": "^2.0.0",
+    "parse5": "7.3.0",
     "playwright-core": "^1.65.2",
+    "robots-parser": "3.1.2",
     "sharp": "0.35.5",
     "sql.js": "^1.12.0"
   },

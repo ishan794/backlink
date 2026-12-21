@@ -4,7 +4,7 @@
 # certificate for it (a bare IP cannot get one; plain HTTP would send the
 # engine key unencrypted).
 #
-# Only the admin page, its two assets and the backlinks API are published.
+# Only dashboard pages, dashboard assets and the backlinks API are published.
 # Every API call still needs the engine key (x-marketing-key, checked in
 # constant time by the engine). The rest of the engine (other /api/v1 routes,
 # /storage, the marketing dashboard) stays internal. Traefik rate-limits each
@@ -58,6 +58,13 @@ spec:
           - { path: /backlinks-admin.html, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
           - { path: /backlinks-admin.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
           - { path: /backlinks-admin.css, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-advanced.html, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-advanced.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-advanced.css, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-run.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-data.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-insights.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
+          - { path: /backlinks-admin-brands.js, pathType: Exact, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
           - { path: /api/v1/backlinks, pathType: Prefix, backend: { service: { name: backlink-engine, port: { number: 4000 } } } }
   tls:
     - hosts: [51-79-164-56.sslip.io]

@@ -25,11 +25,16 @@ import { publishedRows, publishedXlsx, liveLinkRows, posterAdRows, campaignXlsx 
 import { Autonomy } from "../services/backlinks/autonomous.js";
 import { connectorReveal, connectorStatus } from "../services/backlinks/connector.js";
 import { inspectForm, readSitePage } from "../services/backlinks/form-inspect.js";
-import { queryOne } from "../db/database.js";
+import { growthReport } from "../services/backlinks/growth.js";
+import { queryOne, queryAll } from "../db/database.js";
 import { backlinkActivity, backlinkSummary, siteVerifications } from "../services/backlinks/summary.js";
 import { backlinkOverview } from "../services/backlinks/overview.js";
 import { PosterLibrary } from "../services/backlinks/posters.js";
 import { DiscoverySources } from "../services/backlinks/sources.js";
+import { mentionReport } from "../services/backlinks/brand-mentions.js";
+import { AiVisibility } from "../services/backlinks/ai-visibility.js";
+import { BrandListings } from "../services/backlinks/brand-listings.js";
+import { answerReadiness } from "../services/backlinks/content.js";
 
 const who = (req: Request) => `staff#${String(req.header("x-marketing-actor") || "unknown").replace(/[^0-9a-zA-Z_@.-]/g, "").slice(0, 60)}`;
 const id = (req: Request, name = "id") => {
@@ -51,11 +56,34 @@ const run = async (res: Response, task: () => Promise<unknown>) => {
 /** Switching autonomy on, its settings and resuming after a stop are the owner's: never the Claude connector or the engine itself. */
 const ownerOnly = (req: Request) => {
   const actor = who(req);
-  if (/mcp|claude|connector|autonomy|policy/i.test(actor)) throw new BacklinkError("Only the owner can change autonomous operation, in the admin panel.", 403);
+  // No name, or an assistant / connector / engine name, is never the owner.
+  if (actor === "staff#" || actor === "staff#unknown" || /mcp|claude|codex|gpt|gemini|copilot|assistant|agent|\bbot\b|connector|autonomy|policy|system|engine|script/i.test(actor)) {
+    throw new BacklinkError("Only the owner can change autonomous operation, in the admin panel.", 403);
+  }
   return actor;
 };
 
 export class BacklinksController {
+  // 2.2.0 brand mentions and AI visibility. Keys, spending settings and the schedule are the owner's.
+  static mentions(_req: Request, res: Response) { return run(res, () => mentionReport()); }
+  static aiVisibility(req: Request, res: Response) { return run(res, () => AiVisibility.dashboard(Number(req.query.run) || undefined)); }
+  static aiSettings(req: Request, res: Response) { return run(res, () => AiVisibility.updateSettings(req.body || {}, ownerOnly(req))); }
+  static aiEngine(req: Request, res: Response) { return run(res, () => AiVisibility.setEngine(String(req.params.engine), req.body || {}, ownerOnly(req))); }
+  static aiEngineTest(req: Request, res: Response) { return run(res, () => AiVisibility.testEngine(String(req.params.engine), ownerOnly(req))); }
+  static aiPromptAdd(req: Request, res: Response) { return run(res, () => AiVisibility.addPrompt(req.body || {}, who(req))); }
+  static aiPromptSet(req: Request, res: Response) { return run(res, () => AiVisibility.setPrompt(id(req), req.body || {}, who(req))); }
+  static aiRun(req: Request, res: Response) { return run(res, () => AiVisibility.runNow(ownerOnly(req))); }
+  static aiAnswer(req: Request, res: Response) { return run(res, () => AiVisibility.answer(id(req))); }
+  // 2.3.0 second brand beside TenderHub. Switching a brand on or off is the owner's.
+  static brands(_req: Request, res: Response) { return run(res, () => BrandListings.dashboard()); }
+  static brandSettings(req: Request, res: Response) { return run(res, () => BrandListings.updateSettings(String(req.params.brand), req.body || {}, ownerOnly(req))); }
+  static brandMapping(req: Request, res: Response) { return run(res, () => BrandListings.setMapping(String(req.params.brand), id(req), req.body?.config === undefined ? undefined : req.body.config, who(req))); }
+  static brandAdd(req: Request, res: Response) { return run(res, async () => (await import("../services/backlinks/brand-store.js")).BrandStore.add(req.body?.url, ownerOnly(req))); }
+  static brandUpdate(req: Request, res: Response) { return run(res, async () => (await import("../services/backlinks/brand-store.js")).BrandStore.update(String(req.params.brand), req.body || {}, ownerOnly(req))); }
+  static brandArchive(req: Request, res: Response) { return run(res, async () => (await import("../services/backlinks/brand-store.js")).BrandStore.archive(String(req.params.brand), ownerOnly(req))); }
+  static brandPreview(req: Request, res: Response) { return run(res, () => BrandListings.preview(String(req.params.brand), id(req), who(req))); }
+  static growth(req:Request,res:Response){return run(res,()=>growthReport(Number(req.query.offset),Number(req.query.limit)));}
+  static history(req:Request,res:Response){return run(res,async()=>queryAll("SELECT * FROM backlink_check_history WHERE link_id=? ORDER BY id DESC LIMIT 50 OFFSET ?",[id(req),Math.max(0,Math.floor(Number(req.query.offset))||0)]));}
   static autonomy(_req: Request, res: Response) { return run(res, () => Autonomy.dashboard()); }
   static autonomyAuthorize(req: Request, res: Response) { return run(res, () => Autonomy.authorize(String(req.body?.confirm || ""), ownerOnly(req))); }
   static autonomyDisable(req: Request, res: Response) { return run(res, () => Autonomy.disable(who(req))); }
@@ -80,7 +108,11 @@ export class BacklinksController {
   static sheetLiveLinks(_req: Request, res: Response) { return run(res, () => liveLinkRows()); }
   static async sheetExport(req: Request, res: Response) {
     try {
-      const list = req.params.list === "live-links" ? "live-links" : "poster-ads";
+      if (req.params.list !== "live-links" && req.params.list !== "poster-ads") {
+        res.status(404).json({ success: false, error: "Unknown list. Use poster-ads or live-links." });
+        return;
+      }
+      const list = req.params.list;
       const { file } = await campaignXlsx(list);
       res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.setHeader("content-disposition", `attachment; filename="tenderhub-${list}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
@@ -305,10 +337,13 @@ export class BacklinksController {
     });
   }
   static runSchedule(req: Request, res: Response) { return run(res, async () => ({ ...(await BacklinkSchedule.tick(who(req), true)), status: await BacklinkSchedule.status() })); }
-  static content(req: Request, res: Response) { return run(res, () => BacklinkContent.list({ siteId: Number(req.query.site_id) || undefined, status: typeof req.query.status === "string" ? req.query.status : undefined })); }
+  static content(req: Request, res: Response) {
+    return run(res, async () => (await BacklinkContent.list({ siteId: Number(req.query.site_id) || undefined, status: typeof req.query.status === "string" ? req.query.status : undefined }))
+      .map((c: any) => ({ ...c, answer_ready: answerReadiness(c.description) })));
+  }
   static generate(req: Request, res: Response) {
     const b = req.body || {};
-    return run(res, () => BacklinkContent.generate(id(req), { kind: b.kind, tenderId: Number(b.tender_id) || undefined, withPoster: b.with_poster !== false }, who(req)));
+    return run(res, () => BacklinkContent.generate(id(req), { kind: b.kind, tenderId: Number(b.tender_id) || undefined, withPoster: b.with_poster !== false, ...(b.brand !== undefined ? { brand: String(b.brand) } : {}) }, who(req)));
   }
   static editContent(req: Request, res: Response) { return run(res, () => BacklinkContent.edit(id(req), req.body || {}, who(req))); }
   static approveContent(req: Request, res: Response) { return run(res, () => BacklinkContent.approve(id(req), who(req))); }

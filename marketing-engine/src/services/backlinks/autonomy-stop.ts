@@ -11,8 +11,13 @@ export function setStopCache(stopped: boolean) { cached = { at: Date.now(), stop
 
 export async function emergencyStopped(): Promise<boolean> {
   if (Date.now() - cached.at < 10_000) return cached.stopped;
-  const exists = await queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backlink_autonomy'").catch(() => null);
-  const row = exists ? await queryOne<{ emergency_stop: number }>("SELECT emergency_stop FROM backlink_autonomy WHERE id = 1").catch(() => null) : null;
-  setStopCache(!!row?.emergency_stop);
+  try {
+    const exists = await queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backlink_autonomy'");
+    const row = exists ? await queryOne<{ emergency_stop: number }>("SELECT emergency_stop FROM backlink_autonomy WHERE id = 1") : null;
+    setStopCache(exists ? !row || !!row.emergency_stop : false);
+  } catch {
+    // Never grant permission when the stop state cannot be read.
+    return true;
+  }
   return cached.stopped;
 }

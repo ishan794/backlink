@@ -1,3 +1,4 @@
+import { permitted, retryAfter } from "./public-web.js";
 import fs from "fs";
 import path from "path";
 import axios from "axios";
@@ -7,6 +8,7 @@ import { httpOptions } from "./network.js";
 import { launchBrowser, newSiteContext, pageChallenge, settleAfterSubmit } from "./browser.js";
 import type { Page } from "playwright-core";
 import { BacklinkError } from "./common.js";
+import { emergencyStopped } from "./autonomy-stop.js";
 import { findTenderHubLinks } from "./monitor.js";
 import { classifyResponse } from "./probe.js";
 
@@ -22,7 +24,7 @@ export interface PublishResult { status: PublishStatus; liveUrl?: string | null;
 
 /** A failed attempt. `retryable` for transient errors; `ambiguous` when the site may already have accepted the content. */
 export class PublishError extends Error {
-  constructor(message: string, public readonly retryable = false, public readonly ambiguous = false, public readonly needsHuman = false) {
+  constructor(message: string, public readonly retryable = false, public readonly ambiguous = false, public readonly needsHuman = false, public readonly retryMs = 0) {
     super(message);
     this.name = "PublishError";
   }
@@ -57,7 +59,7 @@ function apiFailure(platform: string, err: any): PublishError {
     const notSent = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"].includes(err?.code);
     return new PublishError(`${platform} did not answer (${err?.code || err?.message}).${notSent ? "" : " Check the account before retrying."}`, notSent, !notSent);
   }
-  return new PublishError(`${platform} returned HTTP ${status}.`, status === 429 || status >= 500, false, status === 401 || status === 403);
+  return new PublishError(`${platform} returned HTTP ${status}.`, status === 429, status >= 500, status === 401 || status === 403, retryAfter(err.response.headers?.["retry-after"]));
 }
 
 // ---------------------------------------------------------------------------
@@ -67,7 +69,7 @@ const devto: Publisher = {
   name: "devto",
   async preflight({ secret }) {
     if (!secret?.api_token) throw new PublishError("dev.to needs an API key (Settings → Extensions).", false, false, true);
-    const res = await axios.get("https://dev.to/api/users/me", httpOptions({ headers: { "api-key": secret.api_token, Accept: "application/vnd.forem.api-v1+json" }, responseType: "json", transformResponse: undefined }));
+    const res = await axios.get("https://dev.to/api/users/me", httpOptions({ maxRedirects:0, headers: { "api-key": secret.api_token, Accept: "application/vnd.forem.api-v1+json" }, responseType: "json", transformResponse: undefined }));
     if (res.status === 401) throw new PublishError("dev.to rejected the API key.", false, false, true);
     if (res.status !== 200) throw new PublishError(`dev.to account check returned HTTP ${res.status}.`, res.status >= 500);
     return [`Authenticated to dev.to as @${(res.data as any)?.username}`];
@@ -80,7 +82,7 @@ const devto: Publisher = {
       return { status: "DRY_RUN", artifactPath: file, detail: "Test mode: payload prepared, nothing sent to dev.to." };
     }
     try {
-      const res = await axios.post("https://dev.to/api/articles", payload, { ...httpOptions({ responseType: "json", transformResponse: undefined }), validateStatus: (s) => s < 300,
+      const res = await axios.post("https://dev.to/api/articles", payload, { ...httpOptions({ maxRedirects:0, responseType: "json", transformResponse: undefined }), validateStatus: (s) => s < 300,
         headers: { "api-key": secret!.api_token!, "Content-Type": "application/json", Accept: "application/vnd.forem.api-v1+json", "User-Agent": CONFIG.BACKLINK_USER_AGENT } });
       return { status: "PUBLISHED", liveUrl: (res.data as any).url, externalId: String((res.data as any).id), detail: "Published through the dev.to API." };
     } catch (e) { throw apiFailure("dev.to", e); }
@@ -91,10 +93,10 @@ const devto: Publisher = {
 // Hashnode — official GraphQL API (https://gql.hashnode.com)
 // ---------------------------------------------------------------------------
 async function hashnodeGql(token: string, query: string, variables: Record<string, unknown>) {
-  const res = await axios.post("https://gql.hashnode.com", { query, variables }, { ...httpOptions({ responseType: "json", transformResponse: undefined }),
+  const res = await axios.post("https://gql.hashnode.com", { query, variables }, { ...httpOptions({ maxRedirects:0, responseType: "json", transformResponse: undefined }),
     headers: { Authorization: token, "Content-Type": "application/json", "User-Agent": CONFIG.BACKLINK_USER_AGENT } });
   if (res.status === 401) throw new PublishError("Hashnode rejected the access token.", false, false, true);
-  if (res.status !== 200) throw new PublishError(`Hashnode returned HTTP ${res.status}.`, res.status === 429 || res.status >= 500);
+  if (res.status !== 200) throw new PublishError(`Hashnode returned HTTP ${res.status}.`, res.status === 429, res.status >= 500, false, retryAfter(res.headers?.["retry-after"]));
   const body = res.data as any;
   if (body.errors?.length) throw new PublishError(`Hashnode: ${body.errors[0].message}`.slice(0, 300));
   return body.data;
@@ -217,6 +219,7 @@ const curlship: Publisher = {
       throw new PublishError("CurlShip did not create a new listing. Check the existing listing before retrying.", false, false, true);
     }
     if (res.status !== 201) {
+      if(res.status===429)throw new PublishError("CurlShip rate limit.",true,false,false,retryAfter(res.headers?.["retry-after"]));
       const ambiguous = res.status < 400 || res.status >= 500;
       throw new PublishError(`CurlShip submission returned HTTP ${res.status}.`, false, ambiguous);
     }
@@ -595,11 +598,25 @@ const browserForm: Publisher = {
   },
   async publish({ site, content, secret, mode }) {
     const cfg: FormConfig = JSON.parse(site.publish_config_json);
+    let attempted=false;
     const browser = await launchBrowser(true);
     try {
       const context = await newSiteContext(browser, site.id);
       const page = await context.newPage();
-      await page.goto(cfg.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      if((cfg as any).auto_configured){
+        await context.routeWebSocket("**/*",ws=>ws.close());
+        await context.route("**/*",async route=>{
+          const req=route.request();
+          try{
+            if(new URL(req.url()).origin!==new URL(cfg.url).origin || (!attempted && req.method()!=="GET"))return await route.abort();
+            if(req.isNavigationRequest() || req.method()!=="GET")await permitted(req.url());
+            return await route.continue();
+          }catch { await route.abort().catch(()=>undefined); }
+        });
+      }
+      const responsePage=await page.goto(cfg.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      if((cfg as any).auto_configured && (responsePage?.status()!==200 || new URL(page.url()).origin!==new URL(cfg.url).origin))
+        throw new PublishError("Submission page unavailable or moved.",false,false,true);
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
       const first = await pageChallenge(page);
       if (first.challenge !== "none") throw new PublishError(first.reason, false, false, true);
@@ -627,6 +644,16 @@ const browserForm: Publisher = {
       // error page (e.g. HTTP 500) did not save the listing.
       const navigation = page.waitForNavigation({ timeout: 20_000 }).catch(() => null);
       const submittedAt = new Date(Date.now() - 60_000);
+      if(await emergencyStopped())throw new PublishError("Emergency stop before submission.",false,false,true);
+      if((cfg as any).auto_configured){
+        const submit=page.locator(cfg.submit_selector).first();
+        const destination=await submit.evaluate((e:any)=>e.getAttribute("formaction")||e.form?.action||location.href);
+        if(new URL(destination,page.url()).origin!==new URL(cfg.url).origin || new URL(page.url()).origin!==new URL(cfg.url).origin)
+          throw new PublishError("Submission destination changed. Human review required.",false,false,true);
+        await permitted(new URL(destination,page.url()).href);
+        if(await emergencyStopped())throw new PublishError("Emergency stop before submission.",false,false,true);
+      }
+      attempted=true;
       await page.locator(cfg.submit_selector).first().click();
       const response = await navigation;
       await settleAfterSubmit(page, cfg.success_url_pattern);
@@ -634,7 +661,7 @@ const browserForm: Publisher = {
       if (response && response.status() >= 400) {
         const file = artifactFile(site.id, "form-error.png");
         await page.screenshot({ path: file, fullPage: true }).catch(() => undefined);
-        throw new PublishError(`The site answered the submission with HTTP ${response.status()}; the listing was not saved. Check the error screenshot (${path.basename(file)}) and fix the mapping or content before retrying.`, false);
+        throw new PublishError(`The site answered the submission with HTTP ${response.status()}. Review the result before retrying.`, false, true);
       }
       for (const [i, step] of (cfg.next_steps || []).entries()) await runNextStep(page, site, step, i, content, secret);
       const after = await pageChallenge(page);
@@ -658,7 +685,7 @@ const browserForm: Publisher = {
       };
     } catch (e) {
       if (e instanceof PublishError) throw e;
-      throw new PublishError((e as Error).message.split("\n")[0], true);
+      throw new PublishError((e as Error).message.split("\n")[0], !attempted, attempted);
     } finally {
       await browser.close().catch(() => undefined);
     }

@@ -13,6 +13,7 @@ import { needsFirstLiveApproval } from "./first-approval.js";
 import { PosterLibrary } from "./posters.js";
 import { JobLock, SiteLocks } from "./locks.js";
 import { emergencyStopped } from "./autonomy-stop.js";
+import { policyHold } from "./qualification.js";
 import { checkCandidates, runDiscoveryIfDue } from "./discovery.js";
 import { DiscoverySources } from "./sources.js";
 
@@ -79,7 +80,7 @@ export interface DailyCounts {
 }
 
 /** Counts for one day's poster rows (joined with their run and publication). Pure. */
-export function dailyCounts(rows: Array<{ status: string; poster_path?: string | null; site_id?: number | null; run_status?: string | null; publication_status?: string | null; live_url?: string | null }>): DailyCounts {
+export function dailyCounts(rows: Array<{ status: string; poster_path?: string | null; site_id?: number | null; run_status?: string | null; publication_status?: string | null; live_url?: string | null; confirmed_link?: number | boolean }>): DailyCounts {
   const c: DailyCounts = { posters_generated: 0, websites_selected: 0, no_website: 0, waiting_approval: 0, queued: 0, submitted_waiting_site: 0, live_verified: 0, needs_check: 0, rejected: 0, failed: 0, test_runs: 0 };
   for (const r of rows) {
     if (r.poster_path) c.posters_generated++;
@@ -91,7 +92,7 @@ export function dailyCounts(rows: Array<{ status: string; poster_path?: string |
     if (p) {
       if (["QUEUED", "RETRY", "PUBLISHING"].includes(p)) c.queued++;
       else if (p === "SUBMITTED_PENDING_REVIEW") c.submitted_waiting_site++;
-      else if (p === "PUBLISHED") { if (r.live_url) c.live_verified++; else c.submitted_waiting_site++; }
+      else if (p === "PUBLISHED") { if (r.confirmed_link) c.live_verified++; else c.submitted_waiting_site++; }
       else if (["NEEDS_REVIEW", "NEEDS_HUMAN", "AWAITING_MANUAL"].includes(p)) c.needs_check++;
       else if (p === "DRY_RUN") c.test_runs++;
       else c.failed++; // FAILED, FAILED_VERIFICATION, CANCELLED
@@ -107,7 +108,11 @@ let running = false;
 let upgraded = false;
 let lastMonitorDay = "";
 
-const ROWS_SQL = `SELECT d.*, s.name AS site_name, s.domain, r.status AS run_status, r.publication_id, p.status AS publication_status, p.live_url
+export const dailyCeiling = () => {
+  const value = Number(process.env.BACKLINK_MAX_DAILY_POSTS || 3);
+  return Number.isInteger(value) && value >= 1 && value <= 20 ? value : 3;
+};
+const ROWS_SQL = `SELECT d.*, s.name AS site_name, s.domain, r.status AS run_status, r.publication_id, p.status AS publication_status, p.live_url, EXISTS(SELECT 1 FROM backlink_links l WHERE l.status='LIVE' AND (l.publication_id=p.id OR l.page_url=p.live_url)) AS confirmed_link
   FROM backlink_daily_posters d LEFT JOIN backlink_sites s ON s.id = d.site_id
   LEFT JOIN backlink_schedule_runs r ON r.id = d.run_id LEFT JOIN backlink_publications p ON p.id = r.publication_id`;
 
@@ -115,7 +120,7 @@ export class BacklinkSchedule {
   static async settings(): Promise<ScheduleSettings> {
     const r = await queryOne<any>("SELECT * FROM backlink_schedule WHERE id = 1");
     return {
-      enabled: !!r?.enabled, daily_posters: r?.daily_posters ?? 3, per_site_weekly_limit: r?.per_site_weekly_limit ?? 1, auto_approve: !!r?.auto_approve && AUTO_APPROVE_ALLOWED(),
+      enabled: !!r?.enabled, daily_posters: Math.min(dailyCeiling(), r?.daily_posters ?? 3), per_site_weekly_limit: r?.per_site_weekly_limit ?? 1, auto_approve: !!r?.auto_approve && AUTO_APPROVE_ALLOWED(),
       slot_days: String(r?.slot_days || "mon,tue,wed,thu,fri").split(",").filter((d) => (WEEKDAYS as readonly string[]).includes(d)),
       slot_hour: r?.slot_hour ?? 10, last_run_at: r?.last_run_at ?? null, last_result: r?.last_result ?? null, updated_by: r?.updated_by ?? null,
     };
@@ -133,7 +138,7 @@ export class BacklinkSchedule {
     }
     const next = {
       enabled: input.enabled ?? cur.enabled,
-      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, 3, "Posters per day"),
+      daily_posters: input.daily_posters === undefined ? cur.daily_posters : int(input.daily_posters, 1, dailyCeiling(), "Posters per day"),
       per_site_weekly_limit: input.per_site_weekly_limit === undefined ? cur.per_site_weekly_limit : int(input.per_site_weekly_limit, 1, 5, "Ads per site per week"),
       auto_approve: input.auto_approve ?? cur.auto_approve,
       slot_days: input.slot_days === undefined ? cur.slot_days : input.slot_days.map((d) => String(d).toLowerCase().slice(0, 3)).filter((d) => (WEEKDAYS as readonly string[]).includes(d)),
@@ -158,7 +163,7 @@ export class BacklinkSchedule {
     const used = (await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM backlink_daily_posters WHERE design_key IS NOT NULL"))?.n || 0;
     const finished = today.filter((r) => r.slot <= s.daily_posters && slotFinished(r.status, eligible.length > 0)).length;
     return {
-      ...s, mode: CONFIG.BACKLINK_MODE, today: c.dayKey, posting_day: s.slot_days.includes(WEEKDAYS[c.dow]),
+      ...s, daily_ceiling: dailyCeiling(), mode: CONFIG.BACKLINK_MODE, today: c.dayKey, posting_day: s.slot_days.includes(WEEKDAYS[c.dow]),
       today_done: finished >= s.daily_posters, today_posters: today.map((r) => ({ ...r, poster_path: undefined, has_poster: !!r.poster_path })),
       today_counts: { ...dailyCounts(today), websites_remaining: eligible.length },
       history, next_run_at: s.enabled ? this.nextRun(s, finished >= s.daily_posters, now) : null,
@@ -184,16 +189,20 @@ export class BacklinkSchedule {
    * recently used. Excludes sites already given a poster today.
    */
   static async eligible(dayKey: string, s: ScheduleSettings, exceptRow = 0) {
-    const sites = await queryAll<any>(`SELECT s.*, (SELECT MAX(id) FROM backlink_schedule_runs r WHERE r.site_id = s.id) AS last_run,
+    const sites = await queryAll<any>(`SELECT s.*, c.verdict,c.terms_flags, (SELECT MAX(id) FROM backlink_schedule_runs r WHERE r.site_id = s.id) AS last_run,
         (SELECT COUNT(*) FROM backlink_schedule_runs r WHERE r.site_id = s.id AND r.created_at > datetime('now', '-7 days') AND r.status IN (${DONE.map(() => "?").join(",")})) AS week_runs
-      FROM backlink_sites s WHERE s.enabled = 1
+      FROM backlink_sites s LEFT JOIN backlink_discovery_candidates c ON c.site_id=s.id LEFT JOIN backlink_qualification q ON q.site_id=s.id WHERE s.enabled = 1 AND s.excluded_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM backlink_links l WHERE l.site_id=s.id)
+        AND NOT EXISTS (SELECT 1 FROM backlink_publications p WHERE p.site_id=s.id AND p.mode='live' AND p.status IN ('QUEUED','RETRY','PUBLISHING','NEEDS_HUMAN','AWAITING_MANUAL','SUBMITTED_PENDING_REVIEW','NEEDS_REVIEW','PUBLISHED'))
         AND s.automation_policy IN ('browser_permitted','api') AND COALESCE(s.backlink_availability, '') != 'no'
         AND NOT EXISTS (SELECT 1 FROM backlink_schedule_runs f WHERE f.site_id = s.id AND f.status = 'failed' AND f.created_at > datetime('now', '-12 hours'))
         AND NOT EXISTS (SELECT 1 FROM backlink_daily_posters d WHERE d.day_key = ? AND d.site_id = s.id AND d.id != ?)
-      ORDER BY (last_run IS NOT NULL), last_run, COALESCE(s.priority, 'Z'), s.id`, [...DONE, dayKey, exceptRow]);
+      ORDER BY (last_run IS NOT NULL), last_run, COALESCE(q.score,0) DESC, COALESCE(s.priority, 'Z'), s.id`, [...DONE, dayKey, exceptRow]);
     const out: any[] = [];
     for (const site of sites) {
-      if (site.week_runs >= s.per_site_weekly_limit) continue;
+      if(/partner|resource|outreach/i.test(site.category||"") || policyHold(site) || site.week_runs >= s.per_site_weekly_limit) continue;
+      if(site.verdict && site.verdict!=="ready_to_map")continue;
+      if(!site.automation_confirmed_at)continue;
       if (isPaidOnly(site.cost)) continue; // free plans only: a paid-only site never gets a poster
       if (["needs_human", "blocked"].includes(site.login_status)) continue;
       if (await needsFirstLiveApproval(site)) continue; // a person approves the first live post on a new website
@@ -218,7 +227,6 @@ export class BacklinkSchedule {
     const holder = `${actor}:${process.pid}:${now.getTime()}`;
     try {
       if (!upgraded) { upgraded = true; await PosterLibrary.backfill(); await SiteLocks.backfill(); }
-      await this.sync(actor);
       const s = await this.settings();
       const c = colombo(now);
       if (!s.enabled && !force) return { made: 0, note: "Schedule is off." };
@@ -227,6 +235,7 @@ export class BacklinkSchedule {
       // One daily job at a time, across timers, manual runs and pod restarts.
       if (!await JobLock.acquire("daily", holder, 2 * 3600_000, now)) return { made: 0, note: "The daily job is already running." };
       try {
+        await this.sync(actor);
         return await this.dailyJob(c, s, actor);
       } finally {
         await JobLock.release("daily", holder);
@@ -306,7 +315,7 @@ export class BacklinkSchedule {
     const hasUnassigned = rows.some((row) => row.status === "no_site");
     const hasEligibleSites = hasUnassigned && (await this.eligible(c.dayKey, s)).length > 0;
     if (rows.filter((r) => slotFinished(r.status, hasEligibleSites)).length >= s.daily_posters) {
-      return { made: 0, note: `${c.dayKey}: all ${s.daily_posters} posters are made.` };
+      return { made: 0, note: hasUnassigned ? "No eligible website for the remaining slots. No new poster made." : `${c.dayKey}: all ${s.daily_posters} posters assigned or closed.` };
     }
     let made = 0, assigned = 0, queued = false, reused = 0, rendered = 0;
     for (let slot = 1; slot <= s.daily_posters; slot++) {
@@ -317,7 +326,7 @@ export class BacklinkSchedule {
         row = await queryOne<any>("SELECT * FROM backlink_daily_posters WHERE day_key = ? AND slot = ?", [c.dayKey, slot]);
       }
       const out = await this.fillSlot(row, c, s, actor);
-      if ((out.status === "assigned" || out.status === "no_site") && row.status !== "no_site") made++;
+      if (out.status === "assigned") made++;
       if (out.status === "assigned") assigned++;
       if (out.reused) reused++;
       if (out.rendered) rendered++;

@@ -1,8 +1,9 @@
 import { isIP } from "node:net";
-import { execute, queryAll, queryOne } from "../../db/database.js";
+import { safeGet } from "./public-web.js";
+import { atomicBatch, execute, queryAll, queryOne } from "../../db/database.js";
 import { BacklinkError, domainOf, logActivity, sqlTime } from "./common.js";
 import { BacklinkRegistry } from "./registry.js";
-import { fetchWithRetry, siteIsActive } from "./discovery.js";
+import { siteIsActive } from "./discovery.js";
 
 /**
  * Staff-managed discovery sources. Staff paste website URLs (for example
@@ -77,19 +78,18 @@ export class DiscoverySources {
 
   /** Refresh due lists, then turn up to `limit` new website sources into checked candidates. */
   static async process(actor: string, limit = 10, now = new Date()) {
-    const lists = await queryAll<any>("SELECT * FROM backlink_discovery_sources WHERE kind = 'list' AND (checked_at IS NULL OR checked_at < ?)",
+    const lists = await queryAll<any>("SELECT * FROM backlink_discovery_sources WHERE kind = 'list' AND (checked_at IS NULL OR checked_at < ?) ORDER BY checked_at,id LIMIT 5",
       [sqlTime(new Date(now.getTime() - LIST_REFRESH_MS))]);
     for (const list of lists) {
       let result: string, status = "checked";
       try {
-        const res = await fetchWithRetry(list.url, { timeout: 20_000, headers: { Accept: "application/json,text/plain,text/html;q=0.8" } });
-        if (res.status >= 400) throw new Error(`HTTP ${res.status}`);
+        const res = await safeGet(list.url);
+        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
         const urls = urlsInList(String(res.data || ""));
-        let fresh = 0;
-        for (const url of urls) {
-          fresh += (await execute("INSERT OR IGNORE INTO backlink_discovery_sources (kind, url, label, region, added_by) VALUES ('site', ?, ?, ?, ?)",
-            [url, `from list #${list.id}`, list.region, actor])).changes;
-        }
+        const before=await queryOne("SELECT count(*) n FROM backlink_discovery_sources");
+        await atomicBatch(urls.map(url=>["INSERT OR IGNORE INTO backlink_discovery_sources (kind,url,label,region,added_by) VALUES ('site',?,?,?,?)",
+          [url,"from list #"+list.id,list.region,actor]]));
+        const fresh=(await queryOne("SELECT count(*) n FROM backlink_discovery_sources")).n-before.n;
         result = `${urls.length} website(s) in the list, ${fresh} new.`;
       } catch (e) {
         status = "failed"; result = e instanceof Error ? e.message.slice(0, 200) : "list could not be read";
@@ -112,12 +112,12 @@ export class DiscoverySources {
       if (!alive.active) { inactive++; await done("inactive", `Website not active (${alive.reason}). Not added.`); continue; }
       try {
         const created = await BacklinkRegistry.create({
-          name: domain, url: src.url, category: src.region === "LK" ? "Sri Lanka ad / directory site" : "Directory / listing site", priority: "C",
+          name: domain, url: src.url, category: src.label?.startsWith("Search:") ? src.label.slice(7) : src.region === "LK" ? "Sri Lanka ad / directory site" : "Directory / listing site", priority: "C",
           cost: "Free option (verify)", requirements: "Verify current site rules and submission form.",
-          notes: `Free-site candidate from a staff source (#${src.id}${src.label ? `, ${src.label}` : ""}). Staff review required before enabling publishing.`,
+          notes: `Free-site candidate from a ${src.added_by==="SEARCH_API"?"search":"staff"} source (#${src.id}${src.label ? `, ${src.label}` : ""}). Staff review required before enabling publishing.`,
           requires_approval: true,
         }, actor);
-        await execute("INSERT OR IGNORE INTO backlink_discovery_candidates (site_id, evidence, stage) VALUES (?, ?, 'added')", [created.id, `staff source #${src.id}`]);
+        await execute("INSERT OR IGNORE INTO backlink_discovery_candidates (site_id, evidence, stage) VALUES (?, ?, 'added')", [created.id, `${src.added_by==="SEARCH_API"?"search":"staff"} source #${src.id}`]);
         addedSites.push(created.id);
         await done("added", "Added and queued for the automatic form and terms check.", created.id);
       } catch (e) {

@@ -60,8 +60,9 @@ export class SiteLocks {
  */
 export class JobLock {
   static async acquire(name: string, holder: string, ttlMs: number, now = new Date()) {
-    await execute("DELETE FROM backlink_job_locks WHERE name = ? AND expires_at < ?", [name, sqlTime(now)]);
-    const res = await execute("INSERT OR IGNORE INTO backlink_job_locks (name, holder, expires_at) VALUES (?, ?, ?)", [name, holder, sqlTime(new Date(now.getTime() + ttlMs))]);
+    const res=await execute(`INSERT INTO backlink_job_locks(name,holder,expires_at) VALUES(?,?,?)
+      ON CONFLICT(name) DO UPDATE SET holder=excluded.holder, expires_at=excluded.expires_at
+      WHERE backlink_job_locks.expires_at <= ?`,[name,holder,sqlTime(new Date(now.getTime()+ttlMs)),sqlTime(now)]);
     return res.changes > 0;
   }
 

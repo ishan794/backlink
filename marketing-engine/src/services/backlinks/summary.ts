@@ -1,3 +1,4 @@
+import { linkCounts } from "./monitor.js";
 import { queryAll, queryOne } from "../../db/database.js";
 import { CONFIG } from "../../config/env.js";
 import { BacklinkCredentials } from "./credentials.js";
@@ -36,19 +37,12 @@ export async function backlinkSummary() {
     },
     publications: {
       published: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE status = 'PUBLISHED' AND mode = 'live'"),
-      pending: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE status IN ('QUEUED','RETRY','PUBLISHING','AWAITING_MANUAL','SUBMITTED_PENDING_REVIEW')"),
-      needs_attention: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE status IN ('NEEDS_HUMAN','NEEDS_REVIEW')"),
+      pending: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE mode='live' AND status='SUBMITTED_PENDING_REVIEW'"),
+      needs_attention: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE mode='live' AND status IN ('NEEDS_HUMAN','NEEDS_REVIEW')"),
       failed: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE status IN ('FAILED','FAILED_VERIFICATION')"),
       dry_runs: await n("SELECT COUNT(*) AS n FROM backlink_publications WHERE status = 'DRY_RUN'"),
     },
-    links: {
-      live: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'LIVE'"),
-      lost: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'LOST'"),
-      unverifiable: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'UNVERIFIABLE'"),
-      not_found: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'NOT_FOUND'"),
-      dofollow: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'LIVE' AND classification = 'dofollow'"),
-      nofollow: await n("SELECT COUNT(*) AS n FROM backlink_links WHERE status = 'LIVE' AND classification IN ('nofollow','redirect')"),
-    },
+    links: await linkCounts(),
   };
 }
 

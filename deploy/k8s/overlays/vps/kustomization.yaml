@@ -1,8 +1,7 @@
 # Single-node k3s on the test VPS. The image is built on the node and
 # imported into k3s containerd (no registry), so it is never pulled.
-#   docker build -f deploy/docker/Dockerfile -t tenderhub-backlinks:1.0.0 marketing-engine
-#   docker save tenderhub-backlinks:1.0.0 | k3s ctr images import -
-#   kubectl apply -k deploy/k8s/overlays/vps
+# The 2.1 production overlay is built using deploy/growth/package.ps1 and deploy/growth/Dockerfile.
+# See docs/autonomous-growth-2.1.md before using this overlay.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: tenderhub-backlinks
@@ -13,7 +12,7 @@ resources:
 images:
   - name: ghcr.io/ishan794/tenderhub-backlinks
     newName: docker.io/library/tenderhub-backlinks
-    newTag: 2.0.0
+    newTag: 2.1.0-growth-r1-20261216
 patches:
   # The admin panel's Accounts page shows the Claude connector URL (masked; full URL on a logged reveal).
   - target: { kind: Deployment, name: backlink-engine }

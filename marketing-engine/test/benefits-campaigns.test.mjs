@@ -7,7 +7,7 @@ test('Campaign drafts stay private until approved, then selected channels queue 
     const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
     const temp=fs.mkdtempSync(path.join(os.tmpdir(),'benefits-test-'));
     const {CONFIG}=require('./dist/config/env.js');
-    Object.assign(CONFIG,{DB_PATH:path.join(temp,'marketing.db'),POSTERS_DIR:path.join(temp,'posters'),GEMINI_API_KEY:''});
+    Object.assign(CONFIG,{SOCIAL_MEDIA_PUBLIC_BASE:'https://tenderhub.lk/social-media',DB_PATH:path.join(temp,'marketing.db'),POSTERS_DIR:path.join(temp,'posters'),GEMINI_API_KEY:''});
     const {BenefitsCampaigns:benefits}=require('./dist/services/benefits-campaigns.js');
     const {queryOne,execute}=require('./dist/db/database.js');
     (async()=>{
