@@ -33,3 +33,7 @@ Set `MARKETING_API_KEY` (and `BACKLINK_ENGINE_URL` if the engine isn't on `http:
 - `BACKLINK_MODE=test` (the default) fills and prepares but never submits.
 
 See [docs/backlink-engine.md](docs/backlink-engine.md).
+
+## Scheduled operation
+
+See [Unattended backlink jobs](docs/backlink-scheduler.md) for test mode, site eligibility, emergency stop, monitoring and backup recovery.

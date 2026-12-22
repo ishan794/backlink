@@ -1,3 +1,4 @@
+import { status as schedulerStatus } from "./scheduler.js";
 import { queryAll, queryOne } from "../../db/database.js";
 import { CONFIG } from "../../config/env.js";
 import { BacklinkCredentials } from "./credentials.js";
@@ -10,6 +11,7 @@ export async function backlinkSummary() {
   const latestProbe = `(SELECT outcome FROM backlink_verifications v WHERE v.site_id = s.id AND v.kind = 'probe' ORDER BY v.id DESC LIMIT 1)`;
   const lastEgress = await queryOne<any>("SELECT observed_ip, ok, error, created_at FROM backlink_egress_checks ORDER BY id DESC LIMIT 1");
   return {
+    scheduler: await schedulerStatus(),
     mode: CONFIG.BACKLINK_MODE,
     credential_key_configured: CONFIG.BACKLINK_CREDENTIAL_KEY.length >= 32,
     shared_identity: await BacklinkCredentials.sharedStatus(),

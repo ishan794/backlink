@@ -16,6 +16,7 @@ const BASE = "/api/admin/marketing/backlinks";
 const ZONE = "Asia/Colombo";
 
 interface Summary {
+  scheduler?: { enabled: boolean; stopped: boolean; heartbeat: number; jobs: { name: string; outcome: string }[] };
   mode: "test" | "live"; credential_key_configured: boolean;
   shared_identity: { configured: boolean; username?: string };
   network: { mode: string; proxy_server: string | null; expected_ip: string | null; note: string; last_check: { observed_ip: string | null; ok: number; error: string | null; created_at: string } | null };
@@ -173,6 +174,18 @@ export function BacklinksPanel({ notify }: { notify: (m: string, t?: "ok" | "bad
               <Button size="sm" variant="ghost" onClick={() => void load()}><RefreshCw className="size-4" />{tr("Refresh")}</Button>
             </span>
           </div>
+          {summary.scheduler && (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <span>{tr("Scheduler")}: {summary.scheduler.stopped ? tr("Paused") : summary.scheduler.enabled ? tr("Enabled") : tr("Disabled")}</span>
+              {summary.scheduler.heartbeat > 0 && <span>{tr("Last heartbeat")}: {new Date(summary.scheduler.heartbeat).toLocaleString()}</span>}
+              {summary.scheduler.jobs.filter(job => job.outcome === "failed").map(job =>
+                <Badge key={job.name} tone="red">{job.name} {tr("failed")}</Badge>)}
+              <Button size="sm" variant="secondary" busy={busy === "scheduler"}
+                onClick={() => act("scheduler", summary.scheduler?.stopped ? "/scheduler/resume" : "/scheduler/stop")}>
+                {summary.scheduler.stopped ? tr("Resume automation") : tr("Emergency stop")}
+              </Button>
+            </div>
+          )}
           {summary.network.last_check?.error && <Alert tone="warning" title={tr("Egress check")}>{summary.network.last_check.error}</Alert>}
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">

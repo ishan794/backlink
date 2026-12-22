@@ -102,7 +102,7 @@ async function openDatabase(): Promise<Database> {
     if (isDirty) {
       saveDatabase();
     }
-  }, 5000);
+  }, 5000).unref();
 
   return db;
 }

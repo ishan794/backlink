@@ -1,3 +1,6 @@
+import { status } from "../services/backlinks/scheduler.js";
+import { stopFile } from "../services/backlinks/approval-engine.js";
+import fs from "node:fs";
 import { Router } from "express";
 import { TendersController } from "../controllers/tenders-controller.js";
 import { PostsController } from "../controllers/posts-controller.js";
@@ -29,6 +32,9 @@ router.post('/benefits/worker/publish', BenefitsController.publishWorker);
 
 // Backlink distribution engine (separate module; reuses tenders, AI copy,
 // branding and posters but never the social publishing queue).
+router.get("/backlinks/scheduler", (_req, res, next) => { status().then(data => res.json({ data })).catch(next); });
+router.post("/backlinks/scheduler/stop", (_req, res) => { fs.writeFileSync(stopFile(), "paused"); res.sendStatus(204); });
+router.post("/backlinks/scheduler/resume", (_req, res) => { fs.rmSync(stopFile(), { force: true }); res.sendStatus(204); });
 router.get("/backlinks/summary", BacklinksController.summary);
 router.get("/backlinks/activity", BacklinksController.activity);
 router.get("/backlinks/sites", BacklinksController.sites);
