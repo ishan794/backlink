@@ -1,3 +1,4 @@
+import { CONFIG } from "../../config/env.js";
 import { queryOne, execute } from "../../db/database.js";
 import { BacklinkError, emailHint, logActivity, openSecret, sealSecret } from "./common.js";
 
@@ -8,6 +9,12 @@ export interface SiteSecret {
   api_token?: string;
   /** Extra non-secret identifiers some APIs need (e.g. Hashnode publication id). */
   extra?: Record<string, string>;
+}
+
+/** A mailbox address can fill a missing email, never a site's password. */
+export function registrationEmail(secret: SiteSecret | null): string {
+  if (!secret) return "";
+  return secret.extra?.email?.trim() || (secret.username.includes("@") ? secret.username : CONFIG.BACKLINK_REGISTRATION_EMAIL);
 }
 
 const SHARED_LABEL = "shared";

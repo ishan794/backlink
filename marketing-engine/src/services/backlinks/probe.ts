@@ -1,7 +1,7 @@
-import axios from "axios";
+import { visitPage } from "./chromium.js";
 import { execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
-import { BacklinkNetwork, httpOptions } from "./network.js";
+import { BacklinkNetwork } from "./network.js";
 import { logActivity, sqlNow } from "./common.js";
 
 export type ChallengeKind = "none" | "cloudflare_challenge" | "cloudflare_block" | "turnstile" | "recaptcha" | "hcaptcha" | "captcha_other" | "access_denied";
@@ -65,7 +65,7 @@ export class BacklinkProbe {
     let status = 0;
     let classification: ProbeClassification;
     try {
-      const res = await axios.get(target, httpOptions());
+      const res = await visitPage(target);
       status = res.status;
       classification = classifyResponse({ status: res.status, headers: res.headers as any, body: String(res.data || "") });
     } catch (e) {

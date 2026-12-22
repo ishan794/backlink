@@ -1,11 +1,13 @@
 import fs from "fs";
 import path from "path";
-import { chromium, Browser, BrowserContext, Page } from "playwright-core";
+import { launchBrowser } from "./chromium.js";
+export { launchBrowser };
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { CONFIG } from "../../config/env.js";
 import { queryOne, execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
 import { BacklinkCredentials } from "./credentials.js";
-import { BacklinkNetwork, egressProxy } from "./network.js";
+import { BacklinkNetwork } from "./network.js";
 import { classifyResponse } from "./probe.js";
 import { BacklinkError, logActivity, openSecret, redact, sealSecret, sqlNow } from "./common.js";
 
@@ -29,22 +31,6 @@ const DEFAULT_SUBMIT = 'button[type="submit"], input[type="submit"], button:has-
 export const NAV_TIMEOUT = 30_000;
 
 export type LoginOutcome = "success" | "failed" | "needs_human" | "blocked" | "error";
-
-/** Launch the installed Chromium/Edge through the fixed egress route. */
-export async function launchBrowser(headless = true): Promise<Browser> {
-  const proxy = egressProxy();
-  const base = { headless, proxy: proxy || undefined, timeout: NAV_TIMEOUT };
-  const attempts: Array<Record<string, string>> = [];
-  if (CONFIG.BACKLINK_BROWSER_PATH) attempts.push({ executablePath: CONFIG.BACKLINK_BROWSER_PATH });
-  if (CONFIG.BACKLINK_BROWSER_CHANNEL) attempts.push({ channel: CONFIG.BACKLINK_BROWSER_CHANNEL });
-  if (!attempts.length) attempts.push({ channel: "msedge" }, { channel: "chrome" }, { channel: "chromium" });
-  let last: Error | null = null;
-  for (const a of attempts) {
-    try { return await chromium.launch({ ...base, ...a }); }
-    catch (e) { last = e as Error; }
-  }
-  throw new BacklinkError(`No Chromium browser could be started (set BACKLINK_BROWSER_PATH or BACKLINK_BROWSER_CHANNEL): ${last?.message.split("\n")[0]}`, 503);
-}
 
 export async function savedState(siteId: number) {
   const row = await queryOne<any>("SELECT state_cipher, status FROM backlink_sessions WHERE site_id = ?", [siteId]);

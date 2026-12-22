@@ -7,7 +7,10 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
-    "start": "node dist/index.js",
+    "start": "node dist/start.js",
+    "start:monitored": "npm run build && node ../scripts/watch-backlinks.mjs --start-local",
+    "monitor": "node ../scripts/watch-backlinks.mjs",
+    "test:monitor": "npm run build && node --test ../scripts/monitor.test.mjs",
     "mcp": "node mcp/backlinks-mcp.mjs"
   },
   "keywords": [

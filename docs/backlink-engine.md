@@ -39,7 +39,7 @@ Set these through the CI/CD secret store. Never commit them.
 | `BACKLINK_EGRESS_PROXY` | Optional single proxy, e.g. `http://user:pass@static-proxy:3128`. |
 | `BACKLINK_EXPECTED_EGRESS_IP` | The static IP that sites will see. A mismatch blocks publishing. |
 | `BACKLINK_EGRESS_CHECK_URL` | IP echo endpoint (default `https://api.ipify.org?format=json`). |
-| `BACKLINK_BROWSER_CHANNEL` / `BACKLINK_BROWSER_PATH` | The Chromium used for login tests. In Docker, install `chromium` in the image and set `BACKLINK_BROWSER_PATH=/usr/bin/chromium`. |
+| `BACKLINK_BROWSER_CHANNEL` / `BACKLINK_BROWSER_PATH` | All browser visits, sign-ins, registration and verification use Playwright Chromium by default. Install it with `npx playwright-core install chromium`. An explicit path takes priority unless BACKLINK_LIVE_BROWSER_CHANNEL selects a live browser (e.g. msedge). Test mode ignores the live setting. BACKLINK_REGISTRATION_EMAIL fills missing registration addresses only. In Docker, install `chromium` in the image and set `BACKLINK_BROWSER_PATH=/usr/bin/chromium`. |
 | `BACKLINK_ARTIFACTS_DIR` | Screenshots and dry-run payloads (default `storage/backlinks`, so keep it on the persistent volume). |
 
 Headed "human session" sign-ins need a display. On a headless VPS, run that step from an operator workstation pointed at the same engine database and egress, or through a remote desktop session.

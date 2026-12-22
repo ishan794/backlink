@@ -1,7 +1,7 @@
 import type { Page } from "playwright-core";
 import { execute } from "../../db/database.js";
 import { BacklinkRegistry } from "./registry.js";
-import { BacklinkCredentials, type SiteSecret } from "./credentials.js";
+import { BacklinkCredentials, registrationEmail, type SiteSecret } from "./credentials.js";
 import { BacklinkNetwork } from "./network.js";
 import { BacklinkBrowser, NAV_TIMEOUT, isSignedIn, launchBrowser, newSiteContext, pageChallenge, record, shot, storeState, savedState, type LoginConfig } from "./browser.js";
 import { BacklinkError, isTestMode, logActivity, redact, sqlNow } from "./common.js";
@@ -34,7 +34,7 @@ const VERIFY_EMAIL = /verify your email|confirm your email|confirmation (email|l
 function profile(secret: SiteSecret): Record<string, string | undefined> {
   const x = secret.extra || {};
   return {
-    email: x.email || (secret.username.includes("@") ? secret.username : undefined),
+    email: registrationEmail(secret) || undefined,
     username: secret.username,
     password: secret.password,
     company: x.company || "TenderHub.lk",
