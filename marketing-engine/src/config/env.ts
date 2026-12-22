@@ -72,8 +72,10 @@ export const CONFIG = {
   BACKLINK_EGRESS_PROXY: process.env.BACKLINK_EGRESS_PROXY || "",
   BACKLINK_EXPECTED_EGRESS_IP: process.env.BACKLINK_EXPECTED_EGRESS_IP || "",
   BACKLINK_EGRESS_CHECK_URL: process.env.BACKLINK_EGRESS_CHECK_URL || "https://api.ipify.org?format=json",
-  // Chromium used for login tests: a channel ("msedge", "chrome") or a path.
-  BACKLINK_BROWSER_CHANNEL: process.env.BACKLINK_BROWSER_CHANNEL || "",
+  // Playwright Chromium for every browser workflow. An explicit executable takes priority.
+  BACKLINK_LIVE_BROWSER_CHANNEL: process.env.BACKLINK_LIVE_BROWSER_CHANNEL || "",
+  BACKLINK_REGISTRATION_EMAIL: process.env.BACKLINK_REGISTRATION_EMAIL?.trim() || "",
+  BACKLINK_BROWSER_CHANNEL: process.env.BACKLINK_BROWSER_CHANNEL || "chromium",
   BACKLINK_BROWSER_PATH: process.env.BACKLINK_BROWSER_PATH || "",
   BACKLINK_USER_AGENT: process.env.BACKLINK_USER_AGENT
     || "Mozilla/5.0 (compatible; TenderHubBacklinkEngine/1.0; +https://tenderhub.lk)",

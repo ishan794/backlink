@@ -169,7 +169,7 @@ const browserForm: Publisher = {
   },
   async publish({ site, content, mode }) {
     const cfg: FormConfig = JSON.parse(site.publish_config_json);
-    const browser = await launchBrowser(true);
+    const browser = await launchBrowser(true, mode);
     try {
       const context = await newSiteContext(browser, site.id);
       const page = await context.newPage();

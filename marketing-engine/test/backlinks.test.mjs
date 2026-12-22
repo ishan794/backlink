@@ -233,12 +233,52 @@ function runAsync(script, extraConfig = '') {
   });
 }
 
+test('live browser override and registration email respect individual site credentials', async () => {
+  const { CONFIG } = await import('../dist/config/env.js');
+  const { browserTarget } = await import('../dist/services/backlinks/chromium.js');
+  const { registrationEmail } = await import('../dist/services/backlinks/credentials.js');
+  const saved = { ...CONFIG };
+  try {
+    Object.assign(CONFIG, {
+      BACKLINK_BROWSER_PATH: '', BACKLINK_BROWSER_CHANNEL: 'chromium',
+      BACKLINK_LIVE_BROWSER_CHANNEL: 'msedge', BACKLINK_REGISTRATION_EMAIL: 'owner@example.org',
+    });
+    assert.deepEqual(browserTarget('test'), { channel: 'chromium' });
+    assert.deepEqual(browserTarget('live'), { channel: 'msedge' });
+    CONFIG.BACKLINK_LIVE_BROWSER_CHANNEL = '';
+    CONFIG.BACKLINK_BROWSER_PATH = '/usr/bin/chromium';
+    assert.deepEqual(browserTarget('live'), { executablePath: '/usr/bin/chromium' });
+    assert.equal(registrationEmail({username:'tester'}), 'owner@example.org');
+    assert.equal(registrationEmail({username:'site@example.org'}), 'site@example.org');
+    assert.equal(registrationEmail({username:'tester',extra:{email:'other@example.org'}}), 'other@example.org');
+    assert.equal(registrationEmail(null), '');
+  } finally { Object.assign(CONFIG, saved); }
+});
+
+test('Chromium probes a login page without submitting or requesting subresources', async () => {
+  const fx = await fixtureServer();
+  const visits = [];
+  fx.server.on('request', req => visits.push([req.method, req.url, req.headers['sec-fetch-dest']]));
+  try {
+    const result = await runAsync(`
+      const {BacklinkProbe} = require('./dist/services/backlinks/probe.js');
+      const site = await reg.BacklinkRegistry.create({name:'Fixture',url:'${fx.base}/',login_url:'${fx.base}/captcha-login'},'t');
+      const check = await BacklinkProbe.probeSite(site.id,'t');
+      assert.equal(check.outcome,'needs_human',check.reason);
+      assert.equal(check.loginForm,true);
+      assert.equal(check.challenge,'recaptcha');
+    `, `CONFIG.BACKLINK_EGRESS_CHECK_URL='${fx.base}/ip';`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(visits.filter(([,url]) => url !== '/ip'), [['GET','/captcha-login','document']]);
+  } finally { fx.server.close(); }
+});
+
 const browserAvailable = await (async () => {
   try { const { launchBrowser } = await import('../dist/services/backlinks/browser.js'); const b = await launchBrowser(true); await b.close(); return true; }
   catch { return false; }
 })();
 
-test('chromium login: success saves a sealed session, wrong password fails, CAPTCHA pauses for a person', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+test('chromium login: success saves a sealed session, wrong password fails, CAPTCHA pauses for a person', { skip: !browserAvailable && 'Chromium unavailable' }, async () => {
   const fx = await fixtureServer();
   try {
     const r = await runAsync(`
@@ -361,7 +401,7 @@ const REG_SETUP = (base) => `
   await cred.BacklinkCredentials.setForSite(site.id,{secret:{username:'team@tenderhub.lk',password:'New-Pass-9',extra:{full_name:'TenderHub Team'}}},'t');
 `;
 
-test('registration: never without an admin terms confirmation; test mode fills but never submits', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+test('registration: never without an admin terms confirmation; test mode fills but never submits', { skip: !browserAvailable && 'Chromium unavailable' }, async () => {
   const fx = await signupServer();
   try {
     const r = await runAsync(REG_SETUP(fx.base) + `
@@ -380,7 +420,7 @@ test('registration: never without an admin terms confirmation; test mode fills b
   } finally { fx.server.close(); }
 });
 
-test('registration: live mode creates the account once, signs in, and pauses at a CAPTCHA', { skip: !browserAvailable && 'no Chromium/Edge installed' }, async () => {
+test('registration: live mode creates the account once, signs in, and pauses at a CAPTCHA', { skip: !browserAvailable && 'Chromium unavailable' }, async () => {
   const fx = await signupServer();
   try {
     const r = await runAsync(REG_SETUP(fx.base) + `

@@ -1,7 +1,6 @@
 import { stopped } from "./approval-engine.js";
-import axios from "axios";
+import { visitPage } from "./chromium.js";
 import { queryAll, queryOne, execute } from "../../db/database.js";
-import { httpOptions } from "./network.js";
 import { classifyResponse } from "./probe.js";
 import { BacklinkError, logActivity, normalizeUrl, sqlNow, sqlTime } from "./common.js";
 
@@ -62,7 +61,7 @@ export class BacklinkMonitor {
     let http = 0;
     let error: string | null = null;
     try {
-      const res = await axios.get(link.page_url, httpOptions());
+      const res = await visitPage(link.page_url);
       http = res.status;
       const body = String(res.data || "");
       const cls = classifyResponse({ status: res.status, headers: res.headers as any, body });
@@ -71,12 +70,12 @@ export class BacklinkMonitor {
       else if (res.status >= 400) { status = "UNVERIFIABLE"; error = `HTTP ${res.status}`; }
       else {
         found = findTenderHubLinks(body, link.page_url)[0] || null;
-        // Pages built entirely by JavaScript may not show the link to a plain fetch.
+        // Read-only checks do not execute page scripts.
         status = found ? "LIVE" : /<div id="(root|__next|app)"><\/div>|<noscript>[^<]*javascript/i.test(body) ? "UNVERIFIABLE"
           // "Lost" only for a link that was seen live before; a page that never
           // showed it is simply not (yet) linking.
           : link.first_seen_at ? "LOST" : "NOT_FOUND";
-        if (!found && status === "UNVERIFIABLE") error = "Page is rendered by JavaScript; the link cannot be confirmed by a plain fetch.";
+        if (!found && status === "UNVERIFIABLE") error = "Page is rendered by JavaScript; the link cannot be confirmed without running page scripts.";
       }
     } catch (e) {
       status = "UNVERIFIABLE";

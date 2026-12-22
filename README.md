@@ -15,12 +15,15 @@ This is a standalone copy of the backlink automation built on the TenderHub Mark
 ```bash
 cd marketing-engine
 npm ci
+npx playwright-core install chromium
 cp .env.example .env   # set MARKETING_API_KEY and a 32+ char BACKLINK_CREDENTIAL_KEY
 npm run build && npm start
-npm test               # needs Edge or Chrome installed for the browser tests
+npm test
 ```
 
 ## Connect to Claude
+
+For continuous monitoring, open `Sign-In-Claude.cmd` once, then use `Start-Local-Automation.cmd` for the local engine. See the [agent monitoring guide](docs/agent-monitor.md) for other MCP clients and automatic repair checks.
 
 Set `MARKETING_API_KEY` (and `BACKLINK_ENGINE_URL` if the engine isn't on `http://127.0.0.1:4000`). Then open Claude Code in this folder and approve the `tenderhub-backlinks` server from `.mcp.json`.
 

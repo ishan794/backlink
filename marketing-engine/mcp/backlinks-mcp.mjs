@@ -19,6 +19,9 @@
  */
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { monitorStatus } from "./monitor-status.mjs";
+
+const monitorOnly = process.argv.includes("--monitor-only");
 
 const ENGINE = (process.env.BACKLINK_ENGINE_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
 const KEY = process.env.MARKETING_API_KEY || "";
@@ -34,6 +37,12 @@ const obj = (properties = {}, required = []) => ({ type: "object", additionalPro
 
 /** name → { description, inputSchema, readOnly, run(args) → engine call } */
 const TOOLS = {
+  backlinks_monitor: {
+    readOnly: true,
+    description: "Read engine health, scheduling, failure stages, queue counts and alerts without site or account data.",
+    inputSchema: obj(),
+    run: () => monitorStatus(path => api("GET", path)),
+  },
   backlinks_status: {
     readOnly: true,
     description: "Overall backlink engine status: mode (test/live), credential vault, egress IP check, shared identity, and counts of sites, logins, content, publications and live/lost links.",
@@ -233,7 +242,7 @@ async function api(method, path, body) {
   let res;
   try {
     res = await fetch(`${ENGINE}/api/v1/backlinks${path}`, {
-      method,
+      method, redirect: "error",
       headers: { "x-marketing-key": KEY, "x-marketing-actor": ACTOR, ...(body !== undefined || method !== "GET" ? { "content-type": "application/json" } : {}) },
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -242,6 +251,7 @@ async function api(method, path, body) {
     throw new ToolError(`Marketing Engine unreachable at ${ENGINE}: ${e.name === "TimeoutError" ? "timed out" : e.message}`);
   }
   const json = await res.json().catch(() => ({}));
+  if (monitorOnly && [401,403].includes(res.status)) throw new ToolError("HTTP 403");
   if (!res.ok || json.success === false) throw new ToolError(json.error || `Engine returned HTTP ${res.status}.`);
   return json.data;
 }
@@ -274,6 +284,11 @@ export async function handle(msg) {
   const params = msg.params && typeof msg.params === "object" ? msg.params : {};
   switch (msg.method) {
     case "initialize":
+      if (monitorOnly) return result(rid, {
+        protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
+        capabilities: { tools: {} }, serverInfo: { name: "backlink-monitor", version: VERSION },
+        instructions: "Call backlinks_monitor for status. Never replay submissions or change permissions.",
+      });
       return result(rid, {
         protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
@@ -284,14 +299,15 @@ export async function handle(msg) {
       return result(rid, {});
     case "tools/list":
       return result(rid, {
-        tools: Object.entries(TOOLS).map(([name, t]) => ({
+        tools: Object.entries(TOOLS).filter(([name]) => !monitorOnly || name === "backlinks_monitor").map(([name, t]) => ({
           name, description: t.description, inputSchema: t.inputSchema,
           annotations: { readOnlyHint: Boolean(t.readOnly), destructiveHint: false, openWorldHint: true },
         })),
       });
     case "tools/call": {
+      if (typeof params.name !== "string" || !Object.hasOwn(TOOLS, params.name) ||
+          (monitorOnly && params.name !== "backlinks_monitor")) return failure(rid, -32602, "Unknown tool");
       const tool = TOOLS[params.name];
-      if (!tool) return failure(rid, -32602, `Unknown tool: ${params.name}`);
       const args = params.arguments ?? {};
       const problem = validate(args, tool.inputSchema);
       if (problem) return failure(rid, -32602, `Invalid arguments: ${problem}`);
@@ -299,6 +315,12 @@ export async function handle(msg) {
         const data = await tool.run(args);
         return result(rid, { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: Array.isArray(data) ? { items: data } : data, isError: false });
       } catch (e) {
+        if (params.name === "backlinks_monitor") {
+          const message = String(e?.message);
+          const code = /403|401|not set|read the engine key/.test(message) ? "access" :
+            /unreachable|timed out/.test(message) ? "offline" : "invalid_response";
+          return result(rid, { content: [{ type: "text", text: code }], isError: true });
+        }
         const text = e instanceof ToolError ? e.message : "The tool failed unexpectedly.";
         if (!(e instanceof ToolError)) console.error("[backlinks-mcp]", e);
         return result(rid, { content: [{ type: "text", text }], isError: true });
