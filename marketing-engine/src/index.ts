@@ -1,3 +1,4 @@
+import { startScheduler } from "./services/backlinks/scheduler.js";
 import express from "express";
 import { timingSafeEqual } from "crypto";
 import helmet from "helmet";
@@ -76,6 +77,7 @@ async function bootstrap() {
     void upgradeDraftPosters().catch(error => console.error("[PosterTemplate] Upgrade failed:", error.message));
 
     app.listen(CONFIG.PORT, () => {
+      startScheduler();
       // Recover today's campaign slot on startup; database weekly_slot keeps
       // this safe alongside the existing cron worker. Never approves posts.
       const draftTick = () => void BenefitsCampaigns.runDraftTick().catch(() => console.error('[Campaign] Automatic draft generation failed; inspect Gemini configuration and verified claims.'));

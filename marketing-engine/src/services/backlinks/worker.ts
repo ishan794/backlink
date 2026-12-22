@@ -1,3 +1,4 @@
+import { enabled, exclusion, schedulerActor, stopped } from "./approval-engine.js";
 import { queryAll, queryOne, execute } from "../../db/database.js";
 import { CONFIG } from "../../config/env.js";
 import { BacklinkRegistry } from "./registry.js";
@@ -118,12 +119,13 @@ export class BacklinkWorker {
     await logActivity("backlink_publication", publicationId, "PUBLICATION_REQUEUED", actor);
   }
 
-  private static running = false;
+  private static running = new Set<string>();
 
   /** Process due publications. Safe to call repeatedly and after a restart. */
-  static async runDue(limit = 5, actor = "SYSTEM_WORKER") {
-    if (this.running) return { skipped: "A backlink worker pass is already running." };
-    this.running = true;
+  static async runDue(limit = 5, actor = "SYSTEM_WORKER", lane: "all" | "api" | "browser" = "all") {
+    if (stopped()) return { skipped: "Emergency stop active" };
+    if (this.running.has(lane) || this.running.has("all") || (lane === "all" && this.running.size)) return { skipped: "A backlink worker pass is already running." };
+    this.running.add(lane);
     const summary = { processed: 0, published: 0, dry_run: 0, failed: 0, retry: 0, needs_human: 0, needs_review: 0, reclaimed: 0 };
     try {
       // A claim older than the lease means the process died mid-publish: the
@@ -133,8 +135,13 @@ export class BacklinkWorker {
         [sqlTime(new Date(Date.now() - STALE_CLAIM_MS))]);
       summary.reclaimed = stale.changes;
 
-      const due = await queryAll<any>("SELECT id FROM backlink_publications WHERE status IN ('QUEUED','RETRY') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?", [sqlNow(), Math.min(limit, 20)]);
+      const scope = actor === schedulerActor ? "requested_by = ? AND mode = ? AND " : "";
+      const params = scope ? [schedulerActor, CONFIG.BACKLINK_MODE] : [];
+      const filter = lane === "all" ? "" : "site_id IN (SELECT id FROM backlink_sites WHERE automation_policy " +
+        (lane === "api" ? "= 'api'" : "!= 'api'") + ") AND ";
+      const due = await queryAll<any>("SELECT id FROM backlink_publications WHERE " + scope + filter + "status IN ('QUEUED','RETRY') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?", [...params, sqlNow(), Math.min(limit, 20)]);
       for (const { id } of due) {
+        if (stopped()) break;
         const claim = await execute("UPDATE backlink_publications SET status = 'PUBLISHING', claimed_at = ?, attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('QUEUED','RETRY')", [sqlNow(), id]);
         if (!claim.changes) continue; // another worker took it
         summary.processed++;
@@ -142,7 +149,7 @@ export class BacklinkWorker {
         (summary as any)[outcome] = ((summary as any)[outcome] || 0) + 1;
       }
     } finally {
-      this.running = false;
+      this.running.delete(lane);
     }
     return summary;
   }
@@ -158,11 +165,25 @@ export class BacklinkWorker {
       await logActivity("backlink_publication", id, action, actor, { status, siteId: site.id, ...(fields.last_error ? { reason: fields.last_error } : {}) });
     };
 
+    const scheduled = pub.requested_by === schedulerActor;
+    const blocked = () => stopped() || (scheduled && (!enabled() || exclusion(site) || pub.mode !== CONFIG.BACKLINK_MODE));
+    const hold = async () => {
+      await finish("NEEDS_REVIEW", { last_error: "Automation stopped or permission changed" }, "PUBLICATION_HELD");
+      return "needs_review";
+    };
+    if (blocked()) return hold();
     const checks = await finalVerification(site, content, pub.mode);
     const failed = checks.filter((c) => !c.ok);
     if (failed.length) {
       const reason = failed.map((c) => `${c.name}: ${c.detail}`).join(" | ");
       const human = failed.some((c) => /security check|session|re-?authenticat|login|credential|api key|token/i.test(c.detail));
+      if (scheduled && !human && pub.attempt_count < MAX_ATTEMPTS &&
+          failed.every(c => /HTTP (429|5\d\d)|timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN/i.test(c.detail))) {
+        await finish("RETRY", { last_error: redact(reason),
+          next_attempt_at: sqlTime(new Date(Date.now() + BACKOFF_MS[pub.attempt_count - 1])) },
+          "PREFLIGHT_RETRY_SCHEDULED");
+        return "retry";
+      }
       await finish(human ? "NEEDS_HUMAN" : "FAILED_VERIFICATION", { last_error: redact(reason) }, "PUBLICATION_VERIFICATION_FAILED");
       return human ? "needs_human" : "failed";
     }
@@ -170,6 +191,7 @@ export class BacklinkWorker {
     const publisher = publisherFor(site)!;
     const secret = await BacklinkCredentials.resolve(site.id);
     try {
+      if (blocked() || (scheduled && exclusion(await BacklinkRegistry.get(site.id)))) return hold();
       const result = await publisher.publish({ site, content, secret, mode: pub.mode });
       await finish(result.status, {
         live_url: result.liveUrl || null, external_id: result.externalId || null, artifact_path: result.artifactPath || null,

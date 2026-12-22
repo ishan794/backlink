@@ -1,3 +1,4 @@
+import { stopped } from "./approval-engine.js";
 import axios from "axios";
 import { queryAll, queryOne, execute } from "../../db/database.js";
 import { httpOptions } from "./network.js";
@@ -105,7 +106,10 @@ export class BacklinkMonitor {
     const cutoff = sqlTime(new Date(Date.now() - olderThanHours * 3_600_000));
     const due = await queryAll<{ id: number }>("SELECT id FROM backlink_links WHERE last_checked_at IS NULL OR last_checked_at < ? ORDER BY last_checked_at LIMIT ?", [cutoff, Math.min(limit, 200)]);
     const results = [];
-    for (const d of due) results.push(await this.check(d.id));
+    for (const d of due) {
+      if (stopped()) break;
+      results.push(await this.check(d.id));
+    }
     return { checked: results.length, results };
   }
 
